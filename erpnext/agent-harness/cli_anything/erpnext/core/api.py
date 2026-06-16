@@ -31,11 +31,13 @@ class ApiClient:
         session: requests.Session | None = None,
         retry_attempts: int = 3,
         retry_sleep: float = 0.25,
+        timeout: float | tuple[float, float] | None = 30.0,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
         self.session = session or requests.Session()
         self.retry_attempts = retry_attempts
         self.retry_sleep = retry_sleep
+        self.timeout = timeout
         if profile:
             self.apply_profile(profile)
 
@@ -99,6 +101,8 @@ class ApiClient:
         params = kwargs.pop("params", None)
         if params:
             kwargs["params"] = self._json_params(params)
+        if "timeout" not in kwargs and self.timeout is not None:
+            kwargs["timeout"] = self.timeout
         last_error: FrappeError | None = None
         for attempt in range(self.retry_attempts):
             try:

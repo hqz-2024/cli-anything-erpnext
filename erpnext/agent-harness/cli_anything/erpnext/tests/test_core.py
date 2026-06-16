@@ -393,6 +393,27 @@ def test_api_client_wraps_request_exception_and_retries():
     assert len(session.calls) == 2
 
 
+def test_api_client_sends_default_timeout():
+    session = FakeSession([FakeResponse(payload={"message": "pong"})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    client.method("ping")
+
+    timeout = session.calls[0][2]["timeout"]
+    assert timeout is not None
+    assert isinstance(timeout, (int, float))
+    assert timeout > 0
+
+
+def test_api_client_preserves_explicit_timeout():
+    session = FakeSession([FakeResponse(payload={"message": "pong"})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    client.request("GET", "/api/method/ping", timeout=1.5)
+
+    assert session.calls[0][2]["timeout"] == 1.5
+
+
 def test_api_method_post_sends_nested_args_as_json_body():
     session = FakeSession([FakeResponse(payload={"message": "ok"})])
     client = ApiClient("http://localhost:8090", session=session)
