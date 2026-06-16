@@ -1,6 +1,7 @@
 import json
 
 import pytest
+import requests
 
 from cli_anything.erpnext.core.errors import FrappeError, normalize_frappe_error
 from cli_anything.erpnext.core.input import load_json_arg
@@ -279,15 +280,18 @@ from cli_anything.erpnext.core.site import site_status
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, payload=None, text=""):
+    def __init__(self, status_code=200, payload=None, text="", headers=None, json_error=None):
         self.status_code = status_code
         self._payload = payload if payload is not None else {}
+        self._json_error = json_error
         self.text = text or json.dumps(self._payload)
         self.cookies = {"sid": "abc"}
-        self.headers = {"content-type": "application/json"}
+        self.headers = headers if headers is not None else {"content-type": "application/json"}
         self.content = self.text.encode("utf-8")
 
     def json(self):
+        if self._json_error:
+            raise self._json_error
         return self._payload
 
 
@@ -300,7 +304,10 @@ class FakeSession:
 
     def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 def test_api_client_gets_resource_with_json_query():
@@ -368,3 +375,99 @@ def test_site_status_uses_ping_and_whoami():
 
     assert result["reachable"] is True
     assert result["user"] == "Administrator"
+
+
+def test_api_client_wraps_request_exception_and_retries():
+    session = FakeSession([
+        requests.Timeout("timed out"),
+        requests.ConnectionError("still down"),
+    ])
+    client = ApiClient("http://localhost:8090", session=session, retry_attempts=2, retry_sleep=0)
+
+    with pytest.raises(FrappeError) as err:
+        client.method("ping")
+
+    assert err.value.error_type == "NetworkError"
+    assert err.value.http_status is None
+    assert "still down" in err.value.message
+    assert len(session.calls) == 2
+
+
+def test_api_method_post_sends_nested_args_as_json_body():
+    session = FakeSession([FakeResponse(payload={"message": "ok"})])
+    client = ApiClient("http://localhost:8090", session=session)
+    args = {"filters": [["Customer", "name", "=", "Acme"]], "fields": ["name"]}
+
+    assert client.method("frappe.client.get_list", args=args, http_method="POST") == {"message": "ok"}
+
+    method, url, kwargs = session.calls[0]
+    assert method == "POST"
+    assert url == "http://localhost:8090/api/method/frappe.client.get_list"
+    assert kwargs["json"] == args
+    assert "data" not in kwargs
+
+
+def test_get_resource_quotes_doctype_and_name_path_segments():
+    session = FakeSession([FakeResponse(payload={"data": {"name": "SINV/001?#"}})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    client.get_resource("Sales Invoice", "SINV/001?#")
+
+    assert session.calls[0][1] == "http://localhost:8090/api/resource/Sales%20Invoice/SINV%2F001%3F%23"
+
+
+def test_api_client_preserves_base_url_path_prefix():
+    session = FakeSession([FakeResponse(payload={"message": "pong"})])
+    client = ApiClient("http://example.test/frappe", session=session)
+
+    client.method("ping")
+
+    assert session.calls[0][1] == "http://example.test/frappe/api/method/ping"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": "Lock wait timeout exceeded; try restarting transaction"},
+        {"exc_type": "OperationalError", "message": "Deadlock found when trying to get lock"},
+    ],
+)
+def test_api_client_retries_transient_lock_errors_by_message(payload):
+    session = FakeSession([
+        FakeResponse(status_code=500, payload=payload),
+        FakeResponse(payload={"message": "ok"}),
+    ])
+    client = ApiClient("http://localhost:8090", session=session, retry_sleep=0)
+
+    assert client.method("ping") == {"message": "ok"}
+    assert len(session.calls) == 2
+
+
+def test_api_client_raises_protocol_error_for_non_json_2xx_response():
+    session = FakeSession([
+        FakeResponse(
+            status_code=200,
+            text="<html>login</html>",
+            headers={"content-type": "text/html"},
+            json_error=ValueError("No JSON could be decoded"),
+        )
+    ])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    with pytest.raises(FrappeError) as err:
+        client.method("ping")
+
+    assert err.value.error_type == "ProtocolError"
+    assert err.value.http_status == 200
+    assert "non-json" in err.value.message.lower()
+
+
+def test_whoami_raises_structured_error_without_message():
+    session = FakeSession([FakeResponse(payload={})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    with pytest.raises(FrappeError) as err:
+        whoami(client)
+
+    assert err.value.error_type == "ProtocolError"
+    assert "message" in err.value.message
