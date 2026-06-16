@@ -131,6 +131,90 @@ def test_dry_run_doc_delete_does_not_call_service_or_create_client(monkeypatch, 
     assert data["meta"]["name"] == "CUST-1"
 
 
+def test_dry_run_doc_create_validates_json_without_client_or_service(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.document_core,
+        "create_doc",
+        lambda client, doctype, data: calls.append((doctype, data)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "--dry-run", "doc", "create", "Customer", "--data", "{bad json"],
+    )
+
+    assert result.exit_code == 1
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "doc.create"
+    assert data["error"]["type"] == "InputError"
+    assert "Invalid JSON" in data["error"]["message"]
+
+
+def test_dry_run_doc_update_validates_json_without_client_or_service(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.document_core,
+        "update_doc",
+        lambda client, doctype, name, data: calls.append((doctype, name, data)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "--dry-run", "doc", "update", "Customer", "CUST-1", "--data", "{bad json"],
+    )
+
+    assert result.exit_code == 1
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "doc.update"
+    assert data["error"]["type"] == "InputError"
+    assert "Invalid JSON" in data["error"]["message"]
+
+
+def test_dry_run_doc_set_validates_json_value_without_client_or_service(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.document_core,
+        "set_value",
+        lambda client, doctype, name, field, value: calls.append((doctype, name, field, value)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "--dry-run", "doc", "set", "Customer", "CUST-1", "payload", "{bad json"],
+    )
+
+    assert result.exit_code == 1
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "doc.set"
+    assert data["error"]["type"] == "InputError"
+    assert "Invalid JSON" in data["error"]["message"]
+
+
 def test_doc_delete_without_yes_is_local_error_without_client(monkeypatch, tmp_path):
     save_local_profile(tmp_path, monkeypatch)
     monkeypatch.setattr(

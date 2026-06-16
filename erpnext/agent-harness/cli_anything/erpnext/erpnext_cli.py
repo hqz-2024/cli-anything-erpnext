@@ -97,9 +97,11 @@ def _run(
     fn: Any,
     meta: dict[str, Any] | None = None,
     mutation: bool = False,
+    preflight: Any | None = None,
 ) -> Any:
     profile: Profile | None = None
     try:
+        preflight_result = preflight() if preflight else None
         profile = _profile(ctx)
         if mutation and _root_obj(ctx).get("dry_run"):
             dry_run_meta = {**(meta or {}), "dry_run": True, "would_run": command}
@@ -113,7 +115,10 @@ def _run(
             )
             _echo(ctx, payload)
             return result
-        result = fn(_client(ctx))
+        if preflight:
+            result = fn(_client(ctx), preflight_result)
+        else:
+            result = fn(_client(ctx))
         payload = success_envelope(command, result, profile=profile.name, url=profile.url, meta=meta)
         _echo(ctx, payload)
         return result
@@ -304,9 +309,10 @@ def create(ctx: click.Context, doctype: str, data: str) -> None:
     _run(
         ctx,
         "doc.create",
-        lambda client: document_core.create_doc(client, doctype, _json_object(data)),
+        lambda client, parsed_data: document_core.create_doc(client, doctype, parsed_data),
         meta={"doctype": doctype},
         mutation=True,
+        preflight=lambda: _json_object(data),
     )
 
 
@@ -338,9 +344,10 @@ def update(ctx: click.Context, doctype: str, name: str, data: str) -> None:
     _run(
         ctx,
         "doc.update",
-        lambda client: document_core.update_doc(client, doctype, name, _json_object(data)),
+        lambda client, parsed_data: document_core.update_doc(client, doctype, name, parsed_data),
         meta={"doctype": doctype, "name": name},
         mutation=True,
+        preflight=lambda: _json_object(data),
     )
 
 
@@ -355,9 +362,10 @@ def set(ctx: click.Context, doctype: str, name: str, field: str, value: str) -> 
     _run(
         ctx,
         "doc.set",
-        lambda client: document_core.set_value(client, doctype, name, field, _parse_doc_set_value(value)),
+        lambda client, parsed_value: document_core.set_value(client, doctype, name, field, parsed_value),
         meta={"doctype": doctype, "name": name, "field": field},
         mutation=True,
+        preflight=lambda: _parse_doc_set_value(value),
     )
 
 

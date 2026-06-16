@@ -34,7 +34,7 @@ def test_error_envelope_contains_suggestion():
         message="Missing required field: Customer Name",
         error_type="ValidationError",
         http_status=417,
-        suggestion="Run: cli-anything-erpnext doctype required Customer --json",
+        suggestion="Run: cli-anything-erpnext --json doctype required Customer",
     )
 
     result = error_envelope("doc.create", err, profile="local", url="http://localhost:8090")
@@ -42,7 +42,7 @@ def test_error_envelope_contains_suggestion():
     assert result["ok"] is False
     assert result["error"]["type"] == "ValidationError"
     assert result["error"]["http_status"] == 417
-    assert "doctype required Customer" in result["error"]["suggestion"]
+    assert "cli-anything-erpnext --json doctype required Customer" in result["error"]["suggestion"]
 
 
 def test_load_json_arg_reads_inline_json():
