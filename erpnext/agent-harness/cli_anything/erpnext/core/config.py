@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,28 +29,44 @@ class CliConfig:
 
 
 def _locked_save_json(path: Path, data: dict[str, Any]) -> None:
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
     try:
-        handle = path.open("r+", encoding="utf-8")
-    except FileNotFoundError:
-        handle = path.open("w+", encoding="utf-8")
-    with handle:
-        locked = False
-        try:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            locked = True
-        except (ImportError, OSError):
-            locked = False
-        try:
-            handle.seek(0)
-            handle.truncate()
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.flush()
-        finally:
-            if locked:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink()
+
+
+def _load_json_file(path: str | Path) -> dict[str, Any] | None:
+    p = Path(path)
+    if not p.exists():
+        return None
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.strip():
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def default_config_path() -> Path:
@@ -66,7 +83,7 @@ def redact_profile(profile: Profile) -> dict[str, Any]:
     if data.get("api_secret"):
         data["api_secret"] = "***"
     if data.get("cookies"):
-        data["cookies"] = {"sid": "***"} if "sid" in data["cookies"] else {}
+        data["cookies"] = {name: "***" for name in data["cookies"]}
     return data
 
 
@@ -75,16 +92,19 @@ class ConfigStore:
         self.path = Path(path) if path else default_config_path()
 
     def load(self) -> CliConfig:
-        if not self.path.exists():
+        raw = _load_json_file(self.path)
+        if raw is None:
             return CliConfig(profiles={"local": Profile(name="local", url=DEFAULT_URL)})
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
         profiles = {
             name: Profile(**profile_data)
             for name, profile_data in raw.get("profiles", {}).items()
         }
         if "local" not in profiles:
             profiles["local"] = Profile(name="local", url=DEFAULT_URL)
-        return CliConfig(active_profile=raw.get("active_profile", "local"), profiles=profiles)
+        active_profile = raw.get("active_profile", "local")
+        if active_profile not in profiles:
+            active_profile = "local"
+        return CliConfig(active_profile=active_profile, profiles=profiles)
 
     def save(self, config: CliConfig) -> None:
         data = {

@@ -219,3 +219,55 @@ def test_repl_state_round_trip(tmp_path):
     assert loaded.active_profile == "local"
     assert loaded.default_doctype == "Customer"
     assert loaded.default_docname == "CUST-1"
+
+
+def test_config_store_resets_missing_active_profile_to_local(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"active_profile": "missing", "profiles": {}}), encoding="utf-8")
+
+    loaded = ConfigStore(path).load()
+
+    assert loaded.active_profile == "local"
+    assert loaded.profiles["local"].url == "http://localhost:8090"
+
+
+def test_config_store_treats_empty_or_malformed_config_as_default(tmp_path):
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{bad", encoding="utf-8")
+
+    assert ConfigStore(empty).load().active_profile == "local"
+    assert ConfigStore(malformed).load().active_profile == "local"
+
+
+def test_repl_state_treats_empty_or_malformed_session_as_default(tmp_path):
+    empty = tmp_path / "empty-session.json"
+    empty.write_text("", encoding="utf-8")
+    malformed = tmp_path / "malformed-session.json"
+    malformed.write_text("{bad", encoding="utf-8")
+
+    assert ReplState.load(empty).active_profile == "local"
+    assert ReplState.load(malformed).active_profile == "local"
+
+
+def test_redact_profile_redacts_all_cookie_values():
+    profile = Profile(
+        name="local",
+        url="http://localhost:8090",
+        cookies={"sid": "abc", "csrf_token": "secret"},
+    )
+
+    redacted = redact_profile(profile)
+
+    assert redacted["cookies"] == {"sid": "***", "csrf_token": "***"}
+
+
+def test_locked_save_json_uses_atomic_replace(tmp_path):
+    path = tmp_path / "nested" / "config.json"
+    store = ConfigStore(path)
+    config = store.load()
+    store.save(config)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["active_profile"] == "local"
+    assert not list(path.parent.glob("*.tmp"))
