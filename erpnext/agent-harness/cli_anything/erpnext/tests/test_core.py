@@ -271,3 +271,100 @@ def test_locked_save_json_uses_atomic_replace(tmp_path):
 
     assert json.loads(path.read_text(encoding="utf-8"))["active_profile"] == "local"
     assert not list(path.parent.glob("*.tmp"))
+
+
+from cli_anything.erpnext.core.api import ApiClient
+from cli_anything.erpnext.core.auth import login, whoami
+from cli_anything.erpnext.core.site import site_status
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload if payload is not None else {}
+        self.text = text or json.dumps(self._payload)
+        self.cookies = {"sid": "abc"}
+        self.headers = {"content-type": "application/json"}
+        self.content = self.text.encode("utf-8")
+
+    def json(self):
+        return self._payload
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.headers = {}
+        self.cookies = {}
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        return self.responses.pop(0)
+
+
+def test_api_client_gets_resource_with_json_query():
+    session = FakeSession([FakeResponse(payload={"data": [{"name": "Customer"}]})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    result = client.get_resource("DocType", params={"fields": ["name"]})
+
+    assert result == {"data": [{"name": "Customer"}]}
+    method, url, kwargs = session.calls[0]
+    assert method == "GET"
+    assert url == "http://localhost:8090/api/resource/DocType"
+    assert kwargs["params"]["fields"] == "[\"name\"]"
+
+
+def test_api_client_raises_structured_error():
+    session = FakeSession([FakeResponse(status_code=403, payload={"exc_type": "PermissionError", "message": "Forbidden"})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    with pytest.raises(FrappeError) as err:
+        client.method("frappe.auth.get_logged_user")
+
+    assert err.value.error_type == "PermissionError"
+    assert err.value.http_status == 403
+
+
+def test_api_client_retries_transient_lock_error():
+    session = FakeSession([
+        FakeResponse(status_code=500, payload={"exc_type": "QueryDeadlockError", "exception": "Record has changed since last read"}),
+        FakeResponse(payload={"message": "ok"}),
+    ])
+    client = ApiClient("http://localhost:8090", session=session, retry_sleep=0)
+
+    assert client.method("ping") == {"message": "ok"}
+    assert len(session.calls) == 2
+
+
+def test_login_updates_profile_with_cookies():
+    session = FakeSession([FakeResponse(payload={"message": "Logged In", "full_name": "Administrator"})])
+    client = ApiClient("http://localhost:8090", session=session)
+    profile = Profile(name="local", url="http://localhost:8090")
+
+    updated = login(client, profile, "Administrator", "admin")
+
+    assert updated.user == "Administrator"
+    assert updated.auth_type == "session"
+    assert updated.cookies["sid"] == "abc"
+
+
+def test_whoami_returns_logged_user():
+    session = FakeSession([FakeResponse(payload={"message": "Administrator"})])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    assert whoami(client) == "Administrator"
+
+
+def test_site_status_uses_ping_and_whoami():
+    session = FakeSession([
+        FakeResponse(payload={"message": "pong"}),
+        FakeResponse(payload={"message": "Administrator"}),
+    ])
+    client = ApiClient("http://localhost:8090", session=session)
+
+    result = site_status(client)
+
+    assert result["reachable"] is True
+    assert result["user"] == "Administrator"
