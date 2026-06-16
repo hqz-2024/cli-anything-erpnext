@@ -86,15 +86,33 @@ def _input_error(message: str) -> FrappeError:
     return FrappeError(message, error_type="InputError")
 
 
+def _local_error(ctx: click.Context, command: str, error: FrappeError) -> None:
+    _echo(ctx, error_envelope(command, error))
+    raise click.exceptions.Exit(1)
+
+
 def _run(
     ctx: click.Context,
     command: str,
     fn: Any,
     meta: dict[str, Any] | None = None,
+    mutation: bool = False,
 ) -> Any:
     profile: Profile | None = None
     try:
         profile = _profile(ctx)
+        if mutation and _root_obj(ctx).get("dry_run"):
+            dry_run_meta = {**(meta or {}), "dry_run": True, "would_run": command}
+            result = {"dry_run": True, "would_run": command}
+            payload = success_envelope(
+                command,
+                result,
+                profile=profile.name,
+                url=profile.url,
+                meta=dry_run_meta,
+            )
+            _echo(ctx, payload)
+            return result
         result = fn(_client(ctx))
         payload = success_envelope(command, result, profile=profile.name, url=profile.url, meta=meta)
         _echo(ctx, payload)
@@ -288,6 +306,7 @@ def create(ctx: click.Context, doctype: str, data: str) -> None:
         "doc.create",
         lambda client: document_core.create_doc(client, doctype, _json_object(data)),
         meta={"doctype": doctype},
+        mutation=True,
     )
 
 
@@ -321,6 +340,7 @@ def update(ctx: click.Context, doctype: str, name: str, data: str) -> None:
         "doc.update",
         lambda client: document_core.update_doc(client, doctype, name, _json_object(data)),
         meta={"doctype": doctype, "name": name},
+        mutation=True,
     )
 
 
@@ -337,6 +357,7 @@ def set(ctx: click.Context, doctype: str, name: str, field: str, value: str) -> 
         "doc.set",
         lambda client: document_core.set_value(client, doctype, name, field, _parse_doc_set_value(value)),
         meta={"doctype": doctype, "name": name, "field": field},
+        mutation=True,
     )
 
 
@@ -348,14 +369,10 @@ def set(ctx: click.Context, doctype: str, name: str, field: str, value: str) -> 
 def delete(ctx: click.Context, doctype: str, name: str, yes: bool) -> None:
     """Delete a document."""
     if not yes:
-        def refuse(client: ApiClient) -> Any:
-            raise _input_error("Refusing to delete without --yes.")
-
-        _run(
+        _local_error(
             ctx,
             "doc.delete",
-            refuse,
-            meta={"doctype": doctype, "name": name},
+            _input_error("Refusing to delete without --yes."),
         )
         return
 
@@ -364,6 +381,7 @@ def delete(ctx: click.Context, doctype: str, name: str, yes: bool) -> None:
         "doc.delete",
         lambda client: document_core.delete_doc(client, doctype, name),
         meta={"doctype": doctype, "name": name},
+        mutation=True,
     )
 
 
@@ -380,6 +398,7 @@ def rename(ctx: click.Context, doctype: str, old_name: str, new_name: str, merge
         "doc.rename",
         lambda client: document_core.rename_doc(client, doctype, old_name, new_name, merge=merge),
         meta={"doctype": doctype, "old_name": old_name, "new_name": new_name},
+        mutation=True,
     )
 
 
@@ -394,6 +413,7 @@ def submit(ctx: click.Context, doctype: str, name: str) -> None:
         "doc.submit",
         lambda client: document_core.submit_doc(client, doctype, name),
         meta={"doctype": doctype, "name": name},
+        mutation=True,
     )
 
 
@@ -408,6 +428,7 @@ def cancel(ctx: click.Context, doctype: str, name: str) -> None:
         "doc.cancel",
         lambda client: document_core.cancel_doc(client, doctype, name),
         meta={"doctype": doctype, "name": name},
+        mutation=True,
     )
 
 

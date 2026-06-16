@@ -103,6 +103,30 @@ def test_normalize_frappe_error_extracts_exception_type_and_message():
     assert "doctype required" in err.suggestion
 
 
+def test_error_suggestions_use_root_json_option_and_implemented_commands():
+    validation = normalize_frappe_error(
+        {"exc_type": "ValidationError", "message": "Missing required field"},
+        http_status=417,
+        command="doc.create",
+    )
+    permission = normalize_frappe_error(
+        {"exc_type": "PermissionError", "message": "Permission denied"},
+        http_status=403,
+        command="doc.get",
+    )
+    missing = normalize_frappe_error(
+        {"exc_type": "DoesNotExistError", "message": "Customer does not exist"},
+        http_status=404,
+        command="doc.get",
+    )
+
+    assert "cli-anything-erpnext --json doctype required <DocType>" in validation.suggestion
+    assert "cli-anything-erpnext --json site status" in permission.suggestion
+    assert "auth whoami" not in permission.suggestion
+    assert "cli-anything-erpnext --json doctype list" in missing.suggestion
+    assert "cli-anything-erpnext --json doc list <DocType>" in missing.suggestion
+
+
 def test_normalize_frappe_error_handles_string_server_message():
     payload = {
         "exception": "ValidationError: fallback",

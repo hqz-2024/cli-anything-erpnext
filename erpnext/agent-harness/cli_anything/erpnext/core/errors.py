@@ -49,11 +49,11 @@ def _normalize_error_type(raw: Any) -> str:
 def suggestion_for(error_type: str, message: str, command: str | None = None) -> str | None:
     lower = message.lower()
     if "required" in lower or error_type == "ValidationError":
-        return "Run: cli-anything-erpnext doctype required <DocType> --json"
+        return "Run: cli-anything-erpnext --json doctype required <DocType>"
     if "permission" in lower or error_type in {"PermissionError", "AuthenticationError"}:
-        return "Run: cli-anything-erpnext auth whoami --json and inspect roles or document permissions."
+        return "Run: cli-anything-erpnext --json site status and inspect profile, credentials, or document permissions."
     if "does not exist" in lower:
-        return "Run: cli-anything-erpnext doctype list --json or doc list <DocType> --json."
+        return "Run: cli-anything-erpnext --json doctype list or cli-anything-erpnext --json doc list <DocType>."
     if "record has changed" in lower or "deadlock" in lower:
         return "Retry the command after a short pause; this looks like a transient lock conflict."
     return None

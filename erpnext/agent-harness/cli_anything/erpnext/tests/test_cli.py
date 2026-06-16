@@ -101,6 +101,53 @@ def test_doc_delete_requires_yes(monkeypatch, tmp_path):
     assert calls == []
 
 
+def test_dry_run_doc_delete_does_not_call_service_or_create_client(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.document_core,
+        "delete_doc",
+        lambda client, doctype, name: calls.append((doctype, name)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "--dry-run", "doc", "delete", "Customer", "CUST-1", "--yes"],
+    )
+
+    assert result.exit_code == 0
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is True
+    assert data["data"]["dry_run"] is True
+    assert data["data"]["would_run"] == "doc.delete"
+    assert data["meta"]["dry_run"] is True
+    assert data["meta"]["doctype"] == "Customer"
+    assert data["meta"]["name"] == "CUST-1"
+
+
+def test_doc_delete_without_yes_is_local_error_without_client(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(erpnext_cli.cli, ["--json", "doc", "delete", "Customer", "CUST-1"])
+
+    assert result.exit_code == 1
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "doc.delete"
+    assert "--yes" in data["error"]["message"]
+
+
 def test_frappe_error_uses_error_envelope(monkeypatch, tmp_path):
     save_local_profile(tmp_path, monkeypatch)
 
