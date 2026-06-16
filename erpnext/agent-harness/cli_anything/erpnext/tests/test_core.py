@@ -492,3 +492,101 @@ def test_whoami_raises_structured_error_without_message():
 
     assert err.value.error_type == "ProtocolError"
     assert "message" in err.value.message
+
+
+from cli_anything.erpnext.core.document import create_doc, delete_doc, get_doc, list_docs, update_doc
+from cli_anything.erpnext.core.doctype import required_fields, schema
+
+
+class RecordingClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get_resource(self, doctype, name=None, params=None):
+        self.calls.append(("get_resource", doctype, name, params))
+        return self.responses.pop(0)
+
+    def post_resource(self, doctype, data):
+        self.calls.append(("post_resource", doctype, data))
+        return self.responses.pop(0)
+
+    def method(self, dotted_path, args=None, http_method="GET"):
+        self.calls.append(("method", dotted_path, args, http_method))
+        return self.responses.pop(0)
+
+
+def test_schema_extracts_first_doc():
+    client = RecordingClient([{"docs": [{"name": "Customer", "fields": []}]}])
+
+    result = schema(client, "Customer")
+
+    assert result["name"] == "Customer"
+    assert client.calls[0][1] == "frappe.desk.form.load.getdoctype"
+
+
+def test_required_fields_filters_visible_required_fields():
+    client = RecordingClient([{"docs": [{"name": "Customer", "fields": [
+        {"fieldname": "customer_name", "fieldtype": "Data", "reqd": 1, "hidden": 0},
+        {"fieldname": "naming_series", "fieldtype": "Select", "reqd": 1, "hidden": 1},
+        {"fieldname": "column_break", "fieldtype": "Column Break", "reqd": 1, "hidden": 0},
+    ]}]}])
+
+    result = required_fields(client, "Customer")
+
+    assert result == [{"fieldname": "customer_name", "fieldtype": "Data", "reqd": 1, "hidden": 0}]
+
+
+def test_list_docs_uses_frappe_client_get_list():
+    client = RecordingClient([[{"name": "CUST-1"}]])
+
+    result = list_docs(client, "Customer", fields=["name"], filters={"disabled": 0}, limit=5)
+
+    assert result == [{"name": "CUST-1"}]
+    assert client.calls[0] == (
+        "method",
+        "frappe.client.get_list",
+        {"doctype": "Customer", "fields": ["name"], "filters": {"disabled": 0}, "limit_page_length": 5},
+        "GET",
+    )
+
+
+def test_create_get_update_delete_doc_call_frappe_client_methods():
+    client = RecordingClient([
+        {"message": {"name": "CUST-1"}},
+        {"message": {"name": "CUST-1", "customer_name": "Acme"}},
+        {"message": {"name": "CUST-1", "customer_name": "Acme 2"}},
+        {"message": None},
+    ])
+
+    assert create_doc(client, "Customer", {"customer_name": "Acme"})["name"] == "CUST-1"
+    assert get_doc(client, "Customer", "CUST-1")["customer_name"] == "Acme"
+    assert update_doc(client, "Customer", "CUST-1", {"customer_name": "Acme 2"})["customer_name"] == "Acme 2"
+    assert delete_doc(client, "Customer", "CUST-1") is None
+
+
+def test_update_doc_fetches_existing_doc_before_save_when_not_cached():
+    client = RecordingClient([
+        {"message": {"name": "CUST-1", "customer_name": "Acme", "territory": "All Territories"}},
+        {"message": {"name": "CUST-1", "customer_name": "Acme 2", "territory": "All Territories"}},
+    ])
+
+    result = update_doc(client, "Customer", "CUST-1", {"customer_name": "Acme 2"})
+
+    assert result["territory"] == "All Territories"
+    assert client.calls == [
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        (
+            "method",
+            "frappe.client.save",
+            {
+                "doc": {
+                    "name": "CUST-1",
+                    "customer_name": "Acme 2",
+                    "territory": "All Territories",
+                    "doctype": "Customer",
+                }
+            },
+            "POST",
+        ),
+    ]
