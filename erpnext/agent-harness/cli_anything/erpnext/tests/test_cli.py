@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from click.testing import CliRunner
 
@@ -624,3 +625,22 @@ def test_dry_run_fixture_import_validates_each_doc_without_client_or_service(mon
     assert data["command"] == "fixture.import"
     assert data["error"]["type"] == "InputError"
     assert "doctype" in data["error"]["message"]
+
+
+def test_default_command_enters_repl_and_exits(monkeypatch, tmp_path):
+    monkeypatch.setenv("ERPNEXT_CLI_HOME", str(tmp_path))
+
+    result = CliRunner().invoke(erpnext_cli.cli, [], input="exit\n")
+
+    assert result.exit_code == 0
+    assert "cli-anything-erpnext" in result.stdout
+
+
+def test_packaged_skill_exists():
+    root = Path(__file__).resolve().parents[5]
+    canonical = root / "skills" / "cli-anything-erpnext" / "SKILL.md"
+    packaged = Path(__file__).resolve().parents[1] / "skills" / "SKILL.md"
+
+    assert canonical.exists()
+    assert packaged.exists()
+    assert "name: cli-anything-erpnext" in canonical.read_text(encoding="utf-8")

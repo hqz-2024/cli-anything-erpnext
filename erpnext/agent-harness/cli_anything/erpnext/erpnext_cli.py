@@ -807,7 +807,44 @@ def import_fixture(ctx: click.Context, path: str, submit: bool) -> None:
 @cli.command()
 def repl() -> None:
     """Start the ERPNext REPL."""
-    click.echo(f"cli-anything-erpnext {__version__}")
+    from cli_anything.erpnext.utils.repl_skin import ReplSkin
+
+    skin = ReplSkin("erpnext", version=__version__)
+    skin.print_banner()
+    commands = {
+        "site status": "Check site reachability and current user.",
+        "doctype list": "List ERPNext DocTypes.",
+        "doctype schema <DocType>": "Inspect fields and metadata before mutation.",
+        "doc list|get|create|update": "Work with any ERPNext document.",
+        "method call <dotted.path>": "Call whitelisted Frappe methods.",
+        "report list|run|export": "Run ERPNext reports and write JSON or CSV.",
+        "file upload|list|delete": "Manage File documents and attachments.",
+        "print formats|html": "Inspect print formats and render HTML.",
+        "workflow actions|apply": "Inspect and apply workflow transitions.",
+        "fixture export|import": "Move JSON fixtures in and out of ERPNext.",
+        "exit | quit | :q": "Leave the REPL.",
+    }
+
+    while True:
+        try:
+            line = click.prompt("erpnext", default="", show_default=False)
+        except (EOFError, KeyboardInterrupt, click.exceptions.Abort):
+            click.echo()
+            break
+
+        command = line.strip()
+        if command.lower() in {"exit", "quit", ":q"}:
+            break
+        if command.lower() in {"help", "?"}:
+            skin.help(commands)
+            continue
+        if command:
+            skin.info(
+                "Run one-shot commands from your shell, for example: "
+                "cli-anything-erpnext --json site status"
+            )
+
+    skin.print_goodbye()
 
 
 def main() -> None:
