@@ -644,3 +644,119 @@ def test_packaged_skill_exists():
     assert canonical.exists()
     assert packaged.exists()
     assert "name: cli-anything-erpnext" in canonical.read_text(encoding="utf-8")
+
+
+def test_auth_login_saves_profile(monkeypatch, tmp_path):
+    monkeypatch.setenv("ERPNEXT_CLI_HOME", str(tmp_path))
+    clients = []
+
+    class FakeClient:
+        def __init__(self, base_url, profile=None):
+            self.base_url = base_url
+            self.profile = profile
+            clients.append(self)
+
+    def fake_login(client, profile, user, password):
+        assert client.base_url == "http://erp.example.test"
+        assert profile.name == "demo"
+        assert profile.url == "http://erp.example.test"
+        assert user == "Administrator"
+        assert password == "admin"
+        profile.user = user
+        profile.auth_type = "session"
+        profile.cookies = {"sid": "abc"}
+        return profile
+
+    monkeypatch.setattr(erpnext_cli, "ApiClient", FakeClient)
+    monkeypatch.setattr(erpnext_cli.auth_core, "login", fake_login)
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "auth",
+            "login",
+            "--url",
+            "http://erp.example.test",
+            "--user",
+            "Administrator",
+            "--password",
+            "admin",
+            "--profile",
+            "demo",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert len(clients) == 1
+    data = parse_json(result)
+    assert data["command"] == "auth.login"
+    assert data["data"]["active_profile"] == "demo"
+    assert data["data"]["profile"]["cookies"] == {"sid": "***"}
+    config = ConfigStore().load()
+    assert config.active_profile == "demo"
+    assert config.profiles["demo"].cookies == {"sid": "abc"}
+
+
+def test_auth_token_profiles_and_use_manage_profiles(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+
+    token = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "auth",
+            "token",
+            "--url",
+            "https://erp.example.test",
+            "--api-key",
+            "key",
+            "--api-secret",
+            "secret",
+            "--profile",
+            "remote",
+        ],
+    )
+    profiles = CliRunner().invoke(erpnext_cli.cli, ["--json", "auth", "profiles"])
+    use_local = CliRunner().invoke(erpnext_cli.cli, ["--json", "auth", "use", "local"])
+
+    assert token.exit_code == 0
+    assert parse_json(token)["data"]["profile"]["api_key"] == "k***"
+    assert profiles.exit_code == 0
+    profiles_data = parse_json(profiles)["data"]
+    assert profiles_data["active_profile"] == "remote"
+    assert profiles_data["profiles"]["remote"]["api_secret"] == "***"
+    assert use_local.exit_code == 0
+    assert ConfigStore().load().active_profile == "local"
+
+
+def test_dry_run_auth_login_does_not_create_client_or_save(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "--dry-run",
+            "auth",
+            "login",
+            "--url",
+            "http://erp.example.test",
+            "--user",
+            "Administrator",
+            "--password",
+            "admin",
+            "--profile",
+            "demo",
+        ],
+    )
+
+    assert result.exit_code == 0
+    data = parse_json(result)
+    assert data["data"] == {"dry_run": True, "would_run": "auth.login"}
+    assert "demo" not in ConfigStore().load().profiles

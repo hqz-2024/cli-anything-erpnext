@@ -7,6 +7,7 @@ from typing import Any
 import click
 
 from cli_anything.erpnext import __version__
+from cli_anything.erpnext.core import auth as auth_core
 from cli_anything.erpnext.core import document as document_core
 from cli_anything.erpnext.core import doctype as doctype_core
 from cli_anything.erpnext.core import files as files_core
@@ -17,7 +18,7 @@ from cli_anything.erpnext.core import reports as reports_core
 from cli_anything.erpnext.core import site as site_core
 from cli_anything.erpnext.core import workflow as workflow_core
 from cli_anything.erpnext.core.api import ApiClient
-from cli_anything.erpnext.core.config import ConfigStore, Profile
+from cli_anything.erpnext.core.config import ConfigStore, Profile, redact_profile
 from cli_anything.erpnext.core.errors import FrappeError
 from cli_anything.erpnext.core.input import load_json_arg
 from cli_anything.erpnext.core.output import error_envelope, success_envelope
@@ -96,6 +97,19 @@ def _input_error(message: str) -> FrappeError:
 def _local_error(ctx: click.Context, command: str, error: FrappeError) -> None:
     _echo(ctx, error_envelope(command, error))
     raise click.exceptions.Exit(1)
+
+
+def _dry_run_result(ctx: click.Context, command: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    result = {"dry_run": True, "would_run": command}
+    _echo(
+        ctx,
+        success_envelope(
+            command,
+            result,
+            meta={**(meta or {}), "dry_run": True},
+        ),
+    )
+    return result
 
 
 def _run(
@@ -227,6 +241,146 @@ def cli(
 @cli.group()
 def auth() -> None:
     """Authenticate and manage ERPNext profiles."""
+
+
+@auth.command(name="login")
+@click.option("--url", required=True, help="ERPNext site URL.")
+@click.option("--user", "username", required=True, help="ERPNext user name.")
+@click.option("--password", required=True, help="ERPNext password.")
+@click.option("--profile", "profile_name", default="local", show_default=True, help="Profile name to save.")
+@click.pass_context
+def auth_login(ctx: click.Context, url: str, username: str, password: str, profile_name: str) -> None:
+    """Login with a password and save a session-cookie profile."""
+    command = "auth.login"
+    if _root_obj(ctx).get("dry_run"):
+        _dry_run_result(ctx, command, meta={"profile": profile_name, "url": url})
+        return
+
+    profile = Profile(name=profile_name, url=url)
+    try:
+        client = ApiClient(url)
+        updated = auth_core.login(client, profile, username, password)
+        store = _store()
+        config = store.load()
+        config.profiles[profile_name] = updated
+        config.active_profile = profile_name
+        store.save(config)
+        _echo(
+            ctx,
+            success_envelope(
+                command,
+                {"active_profile": profile_name, "profile": redact_profile(updated)},
+                profile=profile_name,
+                url=updated.url,
+                meta={"profile": profile_name},
+            ),
+        )
+    except FrappeError as exc:
+        _echo(ctx, error_envelope(command, exc, profile=profile_name, url=url))
+        raise click.exceptions.Exit(1)
+
+
+@auth.command(name="token")
+@click.option("--url", required=True, help="ERPNext site URL.")
+@click.option("--api-key", required=True, help="ERPNext API key.")
+@click.option("--api-secret", required=True, help="ERPNext API secret.")
+@click.option("--profile", "profile_name", default="local", show_default=True, help="Profile name to save.")
+@click.pass_context
+def auth_token(ctx: click.Context, url: str, api_key: str, api_secret: str, profile_name: str) -> None:
+    """Save a token-auth profile."""
+    command = "auth.token"
+    if _root_obj(ctx).get("dry_run"):
+        _dry_run_result(ctx, command, meta={"profile": profile_name, "url": url})
+        return
+
+    profile = Profile(
+        name=profile_name,
+        url=url,
+        auth_type="token",
+        api_key=api_key,
+        api_secret=api_secret,
+    )
+    store = _store()
+    config = store.load()
+    config.profiles[profile_name] = profile
+    config.active_profile = profile_name
+    store.save(config)
+    _echo(
+        ctx,
+        success_envelope(
+            command,
+            {"active_profile": profile_name, "profile": redact_profile(profile)},
+            profile=profile_name,
+            url=profile.url,
+            meta={"profile": profile_name},
+        ),
+    )
+
+
+@auth.command(name="profiles")
+@click.pass_context
+def auth_profiles(ctx: click.Context) -> None:
+    """List saved ERPNext profiles."""
+    config = _store().load()
+    _echo(
+        ctx,
+        success_envelope(
+            "auth.profiles",
+            {
+                "active_profile": config.active_profile,
+                "profiles": {
+                    name: redact_profile(profile)
+                    for name, profile in sorted(config.profiles.items())
+                },
+            },
+            profile=config.active_profile,
+        ),
+    )
+
+
+@auth.command(name="use")
+@click.argument("profile_name")
+@click.pass_context
+def auth_use(ctx: click.Context, profile_name: str) -> None:
+    """Set the active ERPNext profile."""
+    command = "auth.use"
+    store = _store()
+    config = store.load()
+    if profile_name not in config.profiles:
+        _local_error(
+            ctx,
+            command,
+            FrappeError(
+                f"Profile not found: {profile_name}",
+                error_type="ConfigError",
+                suggestion="Run: cli-anything-erpnext --json auth profiles",
+            ),
+        )
+        return
+    if _root_obj(ctx).get("dry_run"):
+        _dry_run_result(ctx, command, meta={"profile": profile_name})
+        return
+
+    config.active_profile = profile_name
+    store.save(config)
+    profile = config.profiles[profile_name]
+    _echo(
+        ctx,
+        success_envelope(
+            command,
+            {"active_profile": profile_name, "profile": redact_profile(profile)},
+            profile=profile_name,
+            url=profile.url,
+            meta={"profile": profile_name},
+        ),
+    )
+
+
+@auth.command(name="whoami")
+@click.pass_context
+def auth_whoami(ctx: click.Context) -> None:
+    """Show the current ERPNext user for the active profile."""
+    _run(ctx, "auth.whoami", lambda client: auth_core.whoami(client))
 
 
 @cli.group()

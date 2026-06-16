@@ -3,7 +3,7 @@
 ## Test Inventory Plan
 
 - `test_core.py`: unit tests for output, input parsing, errors, config, session, API client, and domain services.
-- `test_cli.py`: Click runner tests for JSON command behavior and command group wiring.
+- `test_cli.py`: Click runner tests for JSON command behavior, auth/profile configuration, dry-run safety, and command group wiring.
 - `test_full_e2e.py`: subprocess tests and real ERPNext tests against `http://localhost:8090`.
 
 ## Unit Test Plan
@@ -22,6 +22,7 @@
 - Verify `--help` and `--json site status`.
 - Verify login, whoami, DocType schema, Customer create/read/update/delete against the local Docker ERPNext.
 - Verify safe attachment flow with a small text file.
+- Verify auth login writes an isolated profile, token auth saves redacted secrets, profile switching works, and auth dry-run does not create a client or write config.
 
 ## Realistic Workflow Scenarios
 
