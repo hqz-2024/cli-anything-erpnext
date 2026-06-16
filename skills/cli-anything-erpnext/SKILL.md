@@ -17,20 +17,21 @@ Default local site:
 - User: `Administrator`
 - Typical password in this workspace: `admin`
 
-Current profile data lives under `ERPNEXT_CLI_HOME` when set, otherwise under
-`~/.erpnext-cli/config.json`. Live `auth login`, `auth token`, `auth use`, and
-`auth whoami` commands are planned for the next implementation phase; until then,
-use the default local profile, `--profile`, and `--url` overrides.
+Profile data lives under `ERPNEXT_CLI_HOME` when set, otherwise under
+`~/.erpnext-cli/config.json`. Use `auth login` for password sessions and
+`auth token` for API key/secret profiles.
 
 ## Agent Flow
 
-1. `cli-anything-erpnext --json site status`
-2. `cli-anything-erpnext --json doctype schema Customer`
-3. `cli-anything-erpnext --json doctype required Customer`
-4. `cli-anything-erpnext --json doc list Customer --fields "[\"name\",\"customer_name\"]" --limit 5`
-5. `cli-anything-erpnext --json --dry-run doc create Customer --data "{\"customer_name\":\"Acme\",\"customer_type\":\"Company\"}"`
-6. `cli-anything-erpnext --json doc create Customer --data "{\"customer_name\":\"Acme\",\"customer_type\":\"Company\"}"`
-7. `cli-anything-erpnext --json doc get Customer CUST-0001`
+1. `cli-anything-erpnext --json auth login --url http://localhost:8090 --user Administrator --password admin --profile local`
+2. `cli-anything-erpnext --json auth whoami`
+3. `cli-anything-erpnext --json site status`
+4. `cli-anything-erpnext --json doctype schema Customer`
+5. `cli-anything-erpnext --json doctype required Customer`
+6. `cli-anything-erpnext --json doc list Customer --fields "[\"name\",\"customer_name\"]" --limit 5`
+7. `cli-anything-erpnext --json --dry-run doc create Customer --data "{\"customer_name\":\"Acme\",\"customer_type\":\"Company\"}"`
+8. `cli-anything-erpnext --json doc create Customer --data "{\"customer_name\":\"Acme\",\"customer_type\":\"Company\"}"`
+9. `cli-anything-erpnext --json doc get Customer CUST-0001`
 
 ## Command Groups
 
@@ -45,11 +46,16 @@ use the default local profile, `--profile`, and `--url` overrides.
 | `print` | List print formats and render document HTML. |
 | `workflow` | List and apply workflow actions. |
 | `fixture` | Import and export JSON document fixtures. |
-| `auth` | Reserved for live login/profile commands in the next phase. |
+| `auth` | Login, save token profiles, list profiles, switch active profile, and check current user. |
 
 ## Practical Examples
 
 ```powershell
+cli-anything-erpnext --json auth login --url http://localhost:8090 --user Administrator --password admin --profile local
+cli-anything-erpnext --json auth whoami
+cli-anything-erpnext --json auth profiles
+cli-anything-erpnext --json auth token --url https://erp.example.test --api-key KEY --api-secret SECRET --profile remote
+cli-anything-erpnext --json auth use local
 cli-anything-erpnext --json --url http://localhost:8090 site status
 cli-anything-erpnext --json doctype list --module Selling
 cli-anything-erpnext --json doctype schema Customer

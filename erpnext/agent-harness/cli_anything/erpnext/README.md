@@ -83,12 +83,18 @@ cli-anything-erpnext --json fixture import .\customers.json
 
 ## Auth Commands
 
-The current package includes config and auth service code. Live profile commands
-are scheduled for the next implementation task:
+Use password login for local/session profiles:
 
 ```powershell
 cli-anything-erpnext --json auth login --url http://localhost:8090 --user Administrator --password admin --profile local
 cli-anything-erpnext --json auth whoami
+cli-anything-erpnext --json auth profiles
+cli-anything-erpnext --json auth use local
+```
+
+Use token auth for remote API key/secret profiles:
+
+```powershell
 cli-anything-erpnext --json auth token --url https://erp.example.com --api-key KEY --api-secret SECRET --profile remote
 cli-anything-erpnext --json auth use remote
 ```

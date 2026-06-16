@@ -643,7 +643,12 @@ def test_packaged_skill_exists():
 
     assert canonical.exists()
     assert packaged.exists()
-    assert "name: cli-anything-erpnext" in canonical.read_text(encoding="utf-8")
+    canonical_text = canonical.read_text(encoding="utf-8")
+    packaged_text = packaged.read_text(encoding="utf-8")
+    assert canonical_text == packaged_text
+    assert "name: cli-anything-erpnext" in canonical_text
+    assert "cli-anything-erpnext --json auth login" in canonical_text
+    assert "planned for the next implementation" not in canonical_text
 
 
 def test_auth_login_saves_profile(monkeypatch, tmp_path):
