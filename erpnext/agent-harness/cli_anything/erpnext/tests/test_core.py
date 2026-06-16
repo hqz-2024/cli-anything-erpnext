@@ -616,6 +616,19 @@ def test_export_report_csv_uses_report_columns(tmp_path):
     assert path.read_text(encoding="utf-8").splitlines() == ["customer,balance", "Acme,10"]
 
 
+def test_export_report_csv_maps_positional_rows_to_columns(tmp_path):
+    path = tmp_path / "report.csv"
+    data = {
+        "columns": [{"fieldname": "customer"}, {"fieldname": "balance"}],
+        "result": [["Acme", 10], ("Beta", 20)],
+    }
+
+    result = export_report_csv(data, path)
+
+    assert result == str(path)
+    assert path.read_text(encoding="utf-8").splitlines() == ["customer,balance", "Acme,10", "Beta,20"]
+
+
 def test_list_attachments_filters_file_doctype():
     client = RecordingClient([[{"name": "FILE-1"}]])
 
@@ -667,6 +680,23 @@ def test_print_html_calls_printview_endpoint():
     result = print_html(client, "Sales Invoice", "SINV-1", "Standard")
 
     assert "Invoice" in result
+    assert client.calls[0] == (
+        "method",
+        "frappe.www.printview.get_html_and_style",
+        {"doc": "Sales Invoice", "name": "SINV-1", "print_format": "Standard"},
+        "GET",
+    )
+
+
+def test_print_html_combines_printview_html_and_style_message():
+    client = RecordingClient([{"message": {"html": "<main>Invoice</main>", "style": ".print { color: red; }"}}])
+
+    result = print_html(client, "Sales Invoice", "SINV-1", None)
+
+    assert isinstance(result, str)
+    assert "<style>.print { color: red; }</style>" in result
+    assert "<main>Invoice</main>" in result
+    assert client.calls[0][2] == {"doc": "Sales Invoice", "name": "SINV-1", "print_format": "Standard"}
 
 
 def test_write_output_writes_text_and_bytes(tmp_path):
@@ -716,6 +746,46 @@ def test_export_fixture_uses_document_list():
     assert result == [{"name": "CUST-1", "doctype": "Customer"}]
 
 
+def test_export_fixture_paginates_before_fetching_documents():
+    client = RecordingClient([
+        [{"name": "CUST-1"}, {"name": "CUST-2"}],
+        [{"name": "CUST-3"}],
+        {"message": {"name": "CUST-1", "doctype": "Customer"}},
+        {"message": {"name": "CUST-2", "doctype": "Customer"}},
+        {"message": {"name": "CUST-3", "doctype": "Customer"}},
+    ])
+
+    result = export_fixture(client, "Customer", filters={"disabled": 0}, page_length=2)
+
+    assert [doc["name"] for doc in result] == ["CUST-1", "CUST-2", "CUST-3"]
+    assert client.calls[:2] == [
+        (
+            "method",
+            "frappe.client.get_list",
+            {
+                "doctype": "Customer",
+                "fields": ["name"],
+                "filters": {"disabled": 0},
+                "limit_start": 0,
+                "limit_page_length": 2,
+            },
+            "GET",
+        ),
+        (
+            "method",
+            "frappe.client.get_list",
+            {
+                "doctype": "Customer",
+                "fields": ["name"],
+                "filters": {"disabled": 0},
+                "limit_start": 2,
+                "limit_page_length": 2,
+            },
+            "GET",
+        ),
+    ]
+
+
 def test_import_fixture_creates_and_optionally_submits_docs():
     client = RecordingClient([
         {"message": {"name": "SINV-1", "doctype": "Sales Invoice"}},
@@ -732,6 +802,15 @@ def test_import_fixture_creates_and_optionally_submits_docs():
         {"doc": {"doctype": "Sales Invoice", "name": "SINV-1"}},
         "POST",
     )
+
+
+def test_import_fixture_validates_all_docs_before_creating_anything():
+    client = RecordingClient([{"message": {"name": "CUST-1", "doctype": "Customer"}}])
+
+    with pytest.raises(ValueError, match="doctype"):
+        import_fixture(client, [{"doctype": "Customer", "name": "CUST-1"}, "bad"], submit=False)
+
+    assert client.calls == []
 
 
 def test_schema_extracts_first_doc():

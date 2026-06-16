@@ -67,6 +67,14 @@ def _union_fieldnames(rows: list[Any]) -> list[str]:
     return fieldnames
 
 
+def _csv_row(row: Any, fieldnames: list[str]) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return row
+    if isinstance(row, (list, tuple)):
+        return {fieldname: row[index] for index, fieldname in enumerate(fieldnames) if index < len(row)}
+    return {}
+
+
 def export_report_csv(data: Any, path: str | Path) -> str:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +86,7 @@ def export_report_csv(data: Any, path: str | Path) -> str:
             writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
             writer.writeheader()
             for row in rows:
-                writer.writerow(row if isinstance(row, dict) else {})
+                writer.writerow(_csv_row(row, fieldnames))
         else:
             writer = csv.writer(handle)
             writer.writerows(rows)

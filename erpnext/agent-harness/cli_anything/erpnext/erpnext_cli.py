@@ -168,9 +168,7 @@ def _optional_json_filters(value: str | None) -> dict[str, Any] | list[Any] | No
 
 def _json_list_from_file(path: str) -> list[Any]:
     data = load_json_arg(path)
-    if not isinstance(data, list):
-        raise ValueError("Expected a JSON list.")
-    return data
+    return fixtures_core.validate_fixture_docs(data)
 
 
 def _existing_file_path(path: str) -> Path:
@@ -516,7 +514,7 @@ def call_method(ctx: click.Context, dotted_path: str, args_json: str, http_metho
         "method.call",
         lambda client, args: methods_core.call_method(client, dotted_path, args, normalized_method),
         meta={"method": dotted_path, "http_method": normalized_method},
-        mutation=normalized_method == "POST",
+        mutation=True,
         preflight=lambda: _json_object(args_json),
     )
 

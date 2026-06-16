@@ -13,6 +13,19 @@ def _message(result: Any) -> Any:
     return result
 
 
+def _html_response(message: Any) -> Any:
+    if not isinstance(message, dict):
+        return message
+    html = message.get("html")
+    style = message.get("style")
+    if html is None and style is None:
+        return message
+    body = "" if html is None else str(html)
+    if style:
+        return f"<style>{style}</style>\n{body}"
+    return body
+
+
 def print_formats(client: ApiClient, doctype: str) -> list[dict[str, Any]]:
     return list_docs(
         client,
@@ -30,10 +43,12 @@ def print_html(
     name: str,
     print_format: str | None = None,
 ) -> Any:
-    return _message(
-        client.method(
-            "frappe.www.printview.get_html_and_style",
-            {"doctype": doctype, "name": name, "print_format": print_format or "Standard"},
+    return _html_response(
+        _message(
+            client.method(
+                "frappe.www.printview.get_html_and_style",
+                {"doc": doctype, "name": name, "print_format": print_format or "Standard"},
+            )
         )
     )
 
