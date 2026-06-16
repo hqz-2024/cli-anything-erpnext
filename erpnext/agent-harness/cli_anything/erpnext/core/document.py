@@ -37,7 +37,7 @@ def get_doc(client: ApiClient, doctype: str, name: str) -> dict[str, Any]:
 
 def create_doc(client: ApiClient, doctype: str, data: dict[str, Any]) -> dict[str, Any]:
     payload = dict(data)
-    payload.setdefault("doctype", doctype)
+    payload["doctype"] = doctype
     return _message(client.method("frappe.client.insert", {"doc": payload}, http_method="POST"))
 
 
@@ -45,8 +45,12 @@ def update_doc(client: ApiClient, doctype: str, name: str, data: dict[str, Any])
     existing = get_doc(client, doctype, name)
     payload = dict(existing)
     payload.update(data)
-    payload.setdefault("doctype", doctype)
-    payload.setdefault("name", name)
+    payload["doctype"] = existing.get("doctype") or doctype
+    payload["name"] = existing.get("name") or name
+    if "modified" in existing:
+        payload["modified"] = existing["modified"]
+    else:
+        payload.pop("modified", None)
     return _message(client.method("frappe.client.save", {"doc": payload}, http_method="POST"))
 
 

@@ -494,8 +494,19 @@ def test_whoami_raises_structured_error_without_message():
     assert "message" in err.value.message
 
 
-from cli_anything.erpnext.core.document import create_doc, delete_doc, get_doc, list_docs, update_doc
-from cli_anything.erpnext.core.doctype import required_fields, schema
+from cli_anything.erpnext.core.document import (
+    cancel_doc,
+    count_docs,
+    create_doc,
+    delete_doc,
+    get_doc,
+    list_docs,
+    rename_doc,
+    set_value,
+    submit_doc,
+    update_doc,
+)
+from cli_anything.erpnext.core.doctype import list_doctypes, required_fields, schema
 
 
 class RecordingClient:
@@ -644,4 +655,129 @@ def test_update_doc_fetches_fresh_doc_even_after_get_doc():
             },
             "POST",
         ),
+    ]
+
+
+def test_create_doc_command_doctype_overrides_payload_doctype():
+    client = RecordingClient([{"message": {"name": "CUST-1", "doctype": "Customer"}}])
+
+    result = create_doc(client, "Customer", {"doctype": "Supplier", "customer_name": "Acme"})
+
+    assert result["doctype"] == "Customer"
+    assert client.calls == [
+        (
+            "method",
+            "frappe.client.insert",
+            {"doc": {"doctype": "Customer", "customer_name": "Acme"}},
+            "POST",
+        )
+    ]
+
+
+def test_update_doc_protects_fresh_identity_and_concurrency_fields():
+    client = RecordingClient([
+        {
+            "message": {
+                "name": "CUST-1",
+                "doctype": "Customer",
+                "modified": "fresh",
+                "customer_name": "Acme",
+            }
+        },
+        {
+            "message": {
+                "name": "CUST-1",
+                "doctype": "Customer",
+                "modified": "fresh",
+                "customer_name": "Updated",
+            }
+        },
+    ])
+
+    result = update_doc(
+        client,
+        "Customer",
+        "CUST-1",
+        {"name": "OTHER", "doctype": "Supplier", "modified": "stale", "customer_name": "Updated"},
+    )
+
+    assert result["customer_name"] == "Updated"
+    assert client.calls == [
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        (
+            "method",
+            "frappe.client.save",
+            {
+                "doc": {
+                    "name": "CUST-1",
+                    "doctype": "Customer",
+                    "modified": "fresh",
+                    "customer_name": "Updated",
+                }
+            },
+            "POST",
+        ),
+    ]
+
+
+def test_count_set_rename_submit_cancel_doc_wrapper_shapes():
+    client = RecordingClient([
+        {"message": "3"},
+        {"message": {"name": "CUST-1", "disabled": 1}},
+        {"message": "CUST-2"},
+        {"message": {"name": "CUST-1", "docstatus": 0}},
+        {"message": {"name": "CUST-1", "docstatus": 1}},
+        {"message": {"name": "CUST-1", "docstatus": 2}},
+    ])
+
+    assert count_docs(client, "Customer", filters={"disabled": 0}) == 3
+    assert set_value(client, "Customer", "CUST-1", "disabled", 1)["disabled"] == 1
+    assert rename_doc(client, "Customer", "CUST-1", "CUST-2") == "CUST-2"
+    assert submit_doc(client, "Customer", "CUST-1")["docstatus"] == 1
+    assert cancel_doc(client, "Customer", "CUST-1")["docstatus"] == 2
+    assert client.calls == [
+        ("method", "frappe.client.get_count", {"doctype": "Customer", "filters": {"disabled": 0}}, "GET"),
+        (
+            "method",
+            "frappe.client.set_value",
+            {"doctype": "Customer", "name": "CUST-1", "fieldname": "disabled", "value": 1},
+            "POST",
+        ),
+        (
+            "method",
+            "frappe.client.rename_doc",
+            {"doctype": "Customer", "old_name": "CUST-1", "new_name": "CUST-2", "merge": False},
+            "POST",
+        ),
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        (
+            "method",
+            "frappe.client.submit",
+            {"doc": {"name": "CUST-1", "docstatus": 0}},
+            "POST",
+        ),
+        ("method", "frappe.client.cancel", {"doctype": "Customer", "name": "CUST-1"}, "POST"),
+    ]
+
+
+def test_list_doctypes_wrapper_shape_and_data_unwrapping():
+    client = RecordingClient([
+        {"data": [{"name": "Customer", "module": "Selling", "custom": 0, "issingle": 0, "istable": 0}]}
+    ])
+
+    result = list_doctypes(client, module="Selling", custom=False, table=False, single=False)
+
+    assert result == [{"name": "Customer", "module": "Selling", "custom": 0, "issingle": 0, "istable": 0}]
+    assert client.calls == [
+        (
+            "get_resource",
+            "DocType",
+            None,
+            {
+                "fields": ["name", "module", "custom", "issingle", "istable"],
+                "filters": {"module": "Selling", "custom": 0, "istable": 0, "issingle": 0},
+                "limit_page_length": 500,
+                "order_by": "name asc",
+            },
+        )
     ]
