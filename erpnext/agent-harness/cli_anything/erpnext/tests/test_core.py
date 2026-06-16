@@ -5,6 +5,8 @@ import pytest
 from cli_anything.erpnext.core.errors import FrappeError, normalize_frappe_error
 from cli_anything.erpnext.core.input import load_json_arg
 from cli_anything.erpnext.core.output import error_envelope, success_envelope
+from cli_anything.erpnext.core.config import ConfigStore, Profile, redact_profile
+from cli_anything.erpnext.core.session import ReplState
 
 
 def test_success_envelope_contains_agent_fields():
@@ -162,3 +164,58 @@ def test_lock_conflict_suggestion_does_not_promise_retry_yet():
 
     assert "transient lock conflict" in err.suggestion.lower()
     assert "automatically retries" not in err.suggestion.lower()
+
+
+def test_config_store_creates_default_local_profile(tmp_path):
+    store = ConfigStore(tmp_path / "config.json")
+    config = store.load()
+
+    assert config.active_profile == "local"
+    assert config.profiles["local"].url == "http://localhost:8090"
+
+
+def test_config_store_saves_and_loads_token_profile(tmp_path):
+    store = ConfigStore(tmp_path / "config.json")
+    config = store.load()
+    config.profiles["remote"] = Profile(
+        name="remote",
+        url="https://erp.example.test",
+        auth_type="token",
+        api_key="key",
+        api_secret="secret",
+    )
+    config.active_profile = "remote"
+    store.save(config)
+
+    loaded = store.load()
+
+    assert loaded.active_profile == "remote"
+    assert loaded.profiles["remote"].api_key == "key"
+    assert loaded.profiles["remote"].api_secret == "secret"
+
+
+def test_redact_profile_hides_secrets():
+    profile = Profile(
+        name="remote",
+        url="https://erp.example.test",
+        auth_type="token",
+        api_key="key",
+        api_secret="secret",
+    )
+
+    redacted = redact_profile(profile)
+
+    assert redacted["api_key"] == "k***"
+    assert redacted["api_secret"] == "***"
+
+
+def test_repl_state_round_trip(tmp_path):
+    path = tmp_path / "session.json"
+    state = ReplState(active_profile="local", default_doctype="Customer", default_docname="CUST-1")
+    state.save(path)
+
+    loaded = ReplState.load(path)
+
+    assert loaded.active_profile == "local"
+    assert loaded.default_doctype == "Customer"
+    assert loaded.default_docname == "CUST-1"
