@@ -555,6 +555,7 @@ def test_create_get_update_delete_doc_call_frappe_client_methods():
     client = RecordingClient([
         {"message": {"name": "CUST-1"}},
         {"message": {"name": "CUST-1", "customer_name": "Acme"}},
+        {"message": {"name": "CUST-1", "customer_name": "Acme", "territory": "All Territories"}},
         {"message": {"name": "CUST-1", "customer_name": "Acme 2"}},
         {"message": None},
     ])
@@ -563,6 +564,30 @@ def test_create_get_update_delete_doc_call_frappe_client_methods():
     assert get_doc(client, "Customer", "CUST-1")["customer_name"] == "Acme"
     assert update_doc(client, "Customer", "CUST-1", {"customer_name": "Acme 2"})["customer_name"] == "Acme 2"
     assert delete_doc(client, "Customer", "CUST-1") is None
+    assert client.calls == [
+        (
+            "method",
+            "frappe.client.insert",
+            {"doc": {"customer_name": "Acme", "doctype": "Customer"}},
+            "POST",
+        ),
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        (
+            "method",
+            "frappe.client.save",
+            {
+                "doc": {
+                    "name": "CUST-1",
+                    "customer_name": "Acme 2",
+                    "territory": "All Territories",
+                    "doctype": "Customer",
+                }
+            },
+            "POST",
+        ),
+        ("method", "frappe.client.delete", {"doctype": "Customer", "name": "CUST-1"}, "POST"),
+    ]
 
 
 def test_update_doc_fetches_existing_doc_before_save_when_not_cached():
@@ -584,6 +609,36 @@ def test_update_doc_fetches_existing_doc_before_save_when_not_cached():
                     "name": "CUST-1",
                     "customer_name": "Acme 2",
                     "territory": "All Territories",
+                    "doctype": "Customer",
+                }
+            },
+            "POST",
+        ),
+    ]
+
+
+def test_update_doc_fetches_fresh_doc_even_after_get_doc():
+    client = RecordingClient([
+        {"message": {"name": "CUST-1", "customer_name": "Cached", "territory": "Old"}},
+        {"message": {"name": "CUST-1", "customer_name": "Fresh", "territory": "New"}},
+        {"message": {"name": "CUST-1", "customer_name": "Acme 2", "territory": "New"}},
+    ])
+
+    assert get_doc(client, "Customer", "CUST-1")["territory"] == "Old"
+    result = update_doc(client, "Customer", "CUST-1", {"customer_name": "Acme 2"})
+
+    assert result["territory"] == "New"
+    assert client.calls == [
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        ("method", "frappe.client.get", {"doctype": "Customer", "name": "CUST-1"}, "GET"),
+        (
+            "method",
+            "frappe.client.save",
+            {
+                "doc": {
+                    "name": "CUST-1",
+                    "customer_name": "Acme 2",
+                    "territory": "New",
                     "doctype": "Customer",
                 }
             },
