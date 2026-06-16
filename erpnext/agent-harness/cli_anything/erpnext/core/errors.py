@@ -16,32 +16,29 @@ class FrappeError(Exception):
         return self.message
 
 
-def _message_from_server_message_entry(entry: Any) -> str | None:
-    if isinstance(entry, dict):
-        message = entry.get("message")
+def _message_from_server_message(value: Any) -> str | None:
+    if isinstance(value, dict):
+        message = value.get("message")
         return str(message) if message else None
-    if isinstance(entry, str):
+    if isinstance(value, list):
+        for entry in value:
+            message = _message_from_server_message(entry)
+            if message:
+                return message
+        return None
+    if isinstance(value, str):
+        if not value.strip():
+            return None
         try:
-            decoded = json.loads(entry)
+            decoded = json.loads(value)
         except (TypeError, ValueError, json.JSONDecodeError):
-            return entry or None
-        return _message_from_server_message_entry(decoded)
+            return value
+        return _message_from_server_message(decoded)
     return None
 
 
-def _message_from_server_messages(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    try:
-        outer = json.loads(raw)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return None
-    entries = outer if isinstance(outer, list) else [outer]
-    for entry in entries:
-        message = _message_from_server_message_entry(entry)
-        if message:
-            return message
-    return None
+def _message_from_server_messages(raw: Any) -> str | None:
+    return _message_from_server_message(raw)
 
 
 def _normalize_error_type(raw: Any) -> str:

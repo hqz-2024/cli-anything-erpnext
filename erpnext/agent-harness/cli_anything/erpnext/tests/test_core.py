@@ -112,6 +112,38 @@ def test_normalize_frappe_error_handles_string_server_message():
     assert err.message == "plain server message"
 
 
+def test_normalize_frappe_error_handles_raw_dict_server_message():
+    payload = {"_server_messages": {"message": "raw dict message"}}
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.message == "raw dict message"
+
+
+def test_normalize_frappe_error_handles_raw_list_server_message():
+    payload = {"_server_messages": [{"message": "raw list dict message"}]}
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.message == "raw list dict message"
+
+
+def test_normalize_frappe_error_handles_raw_plain_string_server_message():
+    payload = {"_server_messages": "plain raw message"}
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.message == "plain raw message"
+
+
+def test_normalize_frappe_error_handles_unknown_server_message_shape():
+    payload = {"_server_messages": [123], "message": "fallback message"}
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.message == "fallback message"
+
+
 def test_normalize_frappe_error_strips_colon_exception_type_without_module():
     payload = {"exception": "ValidationError: Missing required field"}
 
