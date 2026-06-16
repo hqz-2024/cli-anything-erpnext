@@ -16,18 +16,37 @@ class FrappeError(Exception):
         return self.message
 
 
+def _message_from_server_message_entry(entry: Any) -> str | None:
+    if isinstance(entry, dict):
+        message = entry.get("message")
+        return str(message) if message else None
+    if isinstance(entry, str):
+        try:
+            decoded = json.loads(entry)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return entry or None
+        return _message_from_server_message_entry(decoded)
+    return None
+
+
 def _message_from_server_messages(raw: str | None) -> str | None:
     if not raw:
         return None
     try:
         outer = json.loads(raw)
-        if not outer:
-            return None
-        inner = json.loads(outer[0])
-        message = inner.get("message")
-        return str(message) if message else None
     except (TypeError, ValueError, json.JSONDecodeError):
         return None
+    entries = outer if isinstance(outer, list) else [outer]
+    for entry in entries:
+        message = _message_from_server_message_entry(entry)
+        if message:
+            return message
+    return None
+
+
+def _normalize_error_type(raw: Any) -> str:
+    error_type = str(raw or "FrappeError")
+    return error_type.rsplit(".", 1)[-1].split(":", 1)[0] or "FrappeError"
 
 
 def suggestion_for(error_type: str, message: str, command: str | None = None) -> str | None:
@@ -39,14 +58,12 @@ def suggestion_for(error_type: str, message: str, command: str | None = None) ->
     if "does not exist" in lower:
         return "Run: cli-anything-erpnext doctype list --json or doc list <DocType> --json."
     if "record has changed" in lower or "deadlock" in lower:
-        return "Retry the command; cli-anything-erpnext automatically retries transient lock conflicts."
+        return "Retry the command after a short pause; this looks like a transient lock conflict."
     return None
 
 
 def normalize_frappe_error(payload: dict[str, Any], http_status: int | None, command: str | None = None) -> FrappeError:
-    error_type = str(payload.get("exc_type") or payload.get("exception") or "FrappeError")
-    if "." in error_type:
-        error_type = error_type.rsplit(".", 1)[-1].split(":", 1)[0]
+    error_type = _normalize_error_type(payload.get("exc_type") or payload.get("exception"))
     message = _message_from_server_messages(payload.get("_server_messages"))
     if not message:
         message = str(payload.get("message") or payload.get("exception") or "ERPNext request failed")

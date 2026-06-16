@@ -56,6 +56,30 @@ def test_load_json_arg_reads_file(tmp_path):
     assert load_json_arg(str(path)) == {"doctype": "Customer"}
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("[1, 2]", [1, 2]),
+        ('"Customer"', "Customer"),
+        ("42", 42),
+        ("true", True),
+        ("null", None),
+    ],
+)
+def test_load_json_arg_reads_inline_json_values(value, expected):
+    assert load_json_arg(value) == expected
+
+
+def test_load_json_arg_raises_clear_error_for_directory(tmp_path):
+    with pytest.raises(ValueError, match="JSON path is not a file"):
+        load_json_arg(str(tmp_path))
+
+
+def test_load_json_arg_reports_missing_json_file():
+    with pytest.raises(ValueError, match="JSON file not found"):
+        load_json_arg("payload.json")
+
+
 def test_load_json_arg_raises_clear_error_for_invalid_json():
     with pytest.raises(ValueError, match="Invalid JSON"):
         load_json_arg("{bad json")
@@ -74,3 +98,35 @@ def test_normalize_frappe_error_extracts_exception_type_and_message():
     assert err.http_status == 417
     assert "Missing required field" in err.message
     assert "doctype required" in err.suggestion
+
+
+def test_normalize_frappe_error_handles_string_server_message():
+    payload = {
+        "exception": "ValidationError: fallback",
+        "_server_messages": "[\"plain server message\"]",
+    }
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.error_type == "ValidationError"
+    assert err.message == "plain server message"
+
+
+def test_normalize_frappe_error_strips_colon_exception_type_without_module():
+    payload = {"exception": "ValidationError: Missing required field"}
+
+    err = normalize_frappe_error(payload, http_status=417, command="doc.create")
+
+    assert err.error_type == "ValidationError"
+    assert "Missing required field" in err.message
+
+
+def test_lock_conflict_suggestion_does_not_promise_retry_yet():
+    err = normalize_frappe_error(
+        {"exc_type": "QueryDeadlockError", "exception": "Record has changed since last read"},
+        http_status=500,
+        command="doc.update",
+    )
+
+    assert "transient lock conflict" in err.suggestion.lower()
+    assert "automatically retries" not in err.suggestion.lower()
