@@ -271,3 +271,208 @@ def test_doc_set_parses_json_string_values_only_when_prefixed(monkeypatch, tmp_p
     assert json_result.exit_code == 0
     assert raw_result.exit_code == 0
     assert calls == [["vip"], "1"]
+
+
+def test_method_call_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("ERPNEXT_CLI_HOME", str(tmp_path))
+    ConfigStore().save(CliConfig(profiles={"local": Profile(name="local", url="http://localhost:8090")}))
+    monkeypatch.setattr(
+        erpnext_cli.methods_core,
+        "call_method",
+        lambda client, dotted_path, args, http_method: {"method": dotted_path, "args": args},
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "method", "call", "frappe.ping", "--args", '{"x":1}', "--method", "POST"],
+    )
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == {"method": "frappe.ping", "args": {"x": 1}}
+
+
+def test_report_run_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("ERPNEXT_CLI_HOME", str(tmp_path))
+    ConfigStore().save(CliConfig(profiles={"local": Profile(name="local", url="http://localhost:8090")}))
+    monkeypatch.setattr(erpnext_cli.reports_core, "run_report", lambda client, report_name, filters: {"result": []})
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "report", "run", "Customer Ledger", "--filters", "{}"],
+    )
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == {"result": []}
+
+
+def test_file_upload_json(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    upload_path = tmp_path / "note.txt"
+    upload_path.write_text("hello", encoding="utf-8")
+
+    def upload_file(client, path, doctype, docname, is_private):
+        return {
+            "path": str(path),
+            "doctype": doctype,
+            "docname": docname,
+            "is_private": is_private,
+        }
+
+    monkeypatch.setattr(erpnext_cli.files_core, "upload_file", upload_file)
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "file",
+            "upload",
+            str(upload_path),
+            "--doctype",
+            "Customer",
+            "--docname",
+            "CUST-1",
+            "--private",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == {
+        "path": str(upload_path),
+        "doctype": "Customer",
+        "docname": "CUST-1",
+        "is_private": True,
+    }
+
+
+def test_file_delete_without_yes_is_local_error_without_client(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(erpnext_cli.cli, ["--json", "file", "delete", "FILE-1"])
+
+    assert result.exit_code == 1
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "file.delete"
+    assert "--yes" in data["error"]["message"]
+
+
+def test_print_formats_json(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli.printing_core,
+        "print_formats",
+        lambda client, doctype: [{"name": "Standard", "doc_type": doctype}],
+    )
+
+    result = CliRunner().invoke(erpnext_cli.cli, ["--json", "print", "formats", "Sales Invoice"])
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == [{"name": "Standard", "doc_type": "Sales Invoice"}]
+
+
+def test_print_html_writes_output(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    out = tmp_path / "invoice.html"
+    monkeypatch.setattr(erpnext_cli.printing_core, "print_html", lambda client, doctype, name, print_format: "<html/>")
+    monkeypatch.setattr(erpnext_cli.printing_core, "write_output", lambda path, content: str(path))
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "print", "html", "Sales Invoice", "SINV-1", "--format", "Standard", "--out", str(out)],
+    )
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == {"output": str(out)}
+
+
+def test_workflow_actions_json(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli.workflow_core,
+        "workflow_actions",
+        lambda client, doctype, name: [{"action": "Approve"}],
+    )
+
+    result = CliRunner().invoke(erpnext_cli.cli, ["--json", "workflow", "actions", "Expense Claim", "DOC-1"])
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == [{"action": "Approve"}]
+
+
+def test_fixture_export_writes_json(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    out = tmp_path / "customers.json"
+    monkeypatch.setattr(
+        erpnext_cli.fixtures_core,
+        "export_fixture",
+        lambda client, doctype, filters: [{"doctype": doctype, "name": "CUST-1"}],
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "fixture", "export", "Customer", "--filters", "{}", "--out", str(out)],
+    )
+
+    assert result.exit_code == 0
+    assert parse_json(result)["data"] == {"output": str(out), "count": 1}
+    assert json.loads(out.read_text(encoding="utf-8")) == [{"doctype": "Customer", "name": "CUST-1"}]
+
+
+def test_dry_run_method_call_validates_args_without_client_or_service(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.methods_core,
+        "call_method",
+        lambda client, dotted_path, args, http_method: calls.append((dotted_path, args, http_method)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        ["--json", "--dry-run", "method", "call", "frappe.ping", "--args", "{bad json", "--method", "POST"],
+    )
+
+    assert result.exit_code == 1
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "method.call"
+    assert data["error"]["type"] == "InputError"
+    assert "Invalid JSON" in data["error"]["message"]
+
+
+def test_dry_run_fixture_import_validates_list_without_client_or_service(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    path = tmp_path / "fixture.json"
+    path.write_text('{"doctype": "Customer"}', encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(
+        erpnext_cli.fixtures_core,
+        "import_fixture",
+        lambda client, docs, submit: calls.append((docs, submit)),
+    )
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(erpnext_cli.cli, ["--json", "--dry-run", "fixture", "import", str(path)])
+
+    assert result.exit_code == 1
+    assert calls == []
+    data = parse_json(result)
+    assert data["ok"] is False
+    assert data["command"] == "fixture.import"
+    assert data["error"]["type"] == "InputError"
+    assert "Expected a JSON list" in data["error"]["message"]

@@ -531,6 +531,12 @@ from cli_anything.erpnext.core.document import (
     update_doc,
 )
 from cli_anything.erpnext.core.doctype import list_doctypes, required_fields, schema
+from cli_anything.erpnext.core.files import delete_file, list_attachments, upload_file
+from cli_anything.erpnext.core.fixtures import export_fixture, import_fixture
+from cli_anything.erpnext.core.methods import call_method, describe_method
+from cli_anything.erpnext.core.printing import print_formats, print_html, write_output
+from cli_anything.erpnext.core.reports import export_report_csv, list_reports, run_report
+from cli_anything.erpnext.core.workflow import apply_workflow, workflow_actions
 
 
 class RecordingClient:
@@ -549,6 +555,183 @@ class RecordingClient:
     def method(self, dotted_path, args=None, http_method="GET"):
         self.calls.append(("method", dotted_path, args, http_method))
         return self.responses.pop(0)
+
+    def request(self, method, path, **kwargs):
+        self.calls.append(("request", method, path, kwargs))
+        return self.responses.pop(0)
+
+
+def test_call_method_delegates_to_client():
+    client = RecordingClient([{"message": {"ok": True}}])
+
+    assert call_method(client, "frappe.ping", {"x": 1}, "POST") == {"ok": True}
+
+
+def test_describe_method_returns_agent_call_hint():
+    result = describe_method("frappe.ping")
+
+    assert result["method"] == "frappe.ping"
+    assert result["call_command"] == "cli-anything-erpnext --json method call frappe.ping"
+
+
+def test_list_reports_filters_ref_doctype():
+    client = RecordingClient([[{"name": "Customer Ledger"}]])
+
+    result = list_reports(client, ref_doctype="Customer")
+
+    assert result == [{"name": "Customer Ledger"}]
+    assert client.calls[0] == (
+        "method",
+        "frappe.client.get_list",
+        {
+            "doctype": "Report",
+            "fields": ["name", "report_type", "ref_doctype", "disabled"],
+            "filters": {"ref_doctype": "Customer"},
+            "limit_page_length": 200,
+            "order_by": "name asc",
+        },
+        "GET",
+    )
+
+
+def test_run_report_uses_query_report_endpoint():
+    client = RecordingClient([{"message": {"result": [{"customer": "Acme"}]}}])
+
+    result = run_report(client, "Customer Ledger", {"company": "Demo"})
+
+    assert result["result"] == [{"customer": "Acme"}]
+    assert client.calls[0][1] == "frappe.desk.query_report.run"
+
+
+def test_export_report_csv_uses_report_columns(tmp_path):
+    path = tmp_path / "report.csv"
+    data = {
+        "columns": [{"fieldname": "customer"}, {"fieldname": "balance"}],
+        "result": [{"customer": "Acme", "balance": 10, "ignored": "x"}],
+    }
+
+    result = export_report_csv(data, path)
+
+    assert result == str(path)
+    assert path.read_text(encoding="utf-8").splitlines() == ["customer,balance", "Acme,10"]
+
+
+def test_list_attachments_filters_file_doctype():
+    client = RecordingClient([[{"name": "FILE-1"}]])
+
+    result = list_attachments(client, "Customer", "CUST-1")
+
+    assert result == [{"name": "FILE-1"}]
+
+
+def test_upload_file_sends_multipart_request(tmp_path):
+    path = tmp_path / "note.txt"
+    path.write_text("hello", encoding="utf-8")
+    client = RecordingClient([{"message": {"file_url": "/files/note.txt"}}])
+
+    result = upload_file(client, path, doctype="Customer", docname="CUST-1", is_private=True)
+
+    assert result == {"file_url": "/files/note.txt"}
+    method, url, kwargs = client.calls[0][1:]
+    assert method == "POST"
+    assert url == "/api/method/upload_file"
+    assert kwargs["command"] == "file.upload"
+    assert kwargs["data"] == {"doctype": "Customer", "docname": "CUST-1", "is_private": 1}
+    assert kwargs["files"]["file"][0] == "note.txt"
+
+
+def test_delete_file_delegates_to_file_doc_delete():
+    client = RecordingClient([{"message": None}])
+
+    assert delete_file(client, "FILE-1") is None
+    assert client.calls[0] == (
+        "method",
+        "frappe.client.delete",
+        {"doctype": "File", "name": "FILE-1"},
+        "POST",
+    )
+
+
+def test_print_formats_lists_enabled_formats_for_doctype():
+    client = RecordingClient([[{"name": "Standard"}]])
+
+    result = print_formats(client, "Sales Invoice")
+
+    assert result == [{"name": "Standard"}]
+    assert client.calls[0][2]["filters"] == {"doc_type": "Sales Invoice", "disabled": 0}
+
+
+def test_print_html_calls_printview_endpoint():
+    client = RecordingClient([{"message": "<html>Invoice</html>"}])
+
+    result = print_html(client, "Sales Invoice", "SINV-1", "Standard")
+
+    assert "Invoice" in result
+
+
+def test_write_output_writes_text_and_bytes(tmp_path):
+    text_path = tmp_path / "invoice.html"
+    bytes_path = tmp_path / "invoice.pdf"
+
+    assert write_output(text_path, "<html>Invoice</html>") == str(text_path)
+    assert write_output(bytes_path, b"%PDF-") == str(bytes_path)
+
+    assert text_path.read_text(encoding="utf-8") == "<html>Invoice</html>"
+    assert bytes_path.read_bytes() == b"%PDF-"
+
+
+def test_workflow_actions_get_transitions_for_document():
+    client = RecordingClient([
+        {"message": {"doctype": "Expense Claim", "name": "DOC-1"}},
+        {"message": [{"action": "Approve"}]},
+    ])
+
+    result = workflow_actions(client, "Expense Claim", "DOC-1")
+
+    assert result == [{"action": "Approve"}]
+    assert client.calls[1] == (
+        "method",
+        "frappe.model.workflow.get_transitions",
+        {"doc": {"doctype": "Expense Claim", "name": "DOC-1"}},
+        "GET",
+    )
+
+
+def test_apply_workflow_calls_workflow_method():
+    client = RecordingClient([
+        {"message": {"doctype": "Expense Claim", "name": "DOC-1"}},
+        {"message": {"name": "DOC-1", "workflow_state": "Approved"}},
+    ])
+
+    result = apply_workflow(client, "Expense Claim", "DOC-1", "Approve")
+
+    assert result["workflow_state"] == "Approved"
+
+
+def test_export_fixture_uses_document_list():
+    client = RecordingClient([[{"name": "CUST-1"}], {"message": {"name": "CUST-1", "doctype": "Customer"}}])
+
+    result = export_fixture(client, "Customer", filters=None)
+
+    assert result == [{"name": "CUST-1", "doctype": "Customer"}]
+
+
+def test_import_fixture_creates_and_optionally_submits_docs():
+    client = RecordingClient([
+        {"message": {"name": "SINV-1", "doctype": "Sales Invoice"}},
+        {"message": {"name": "SINV-1", "doctype": "Sales Invoice"}},
+        {"message": {"name": "SINV-1", "doctype": "Sales Invoice", "docstatus": 1}},
+    ])
+
+    result = import_fixture(client, [{"doctype": "Sales Invoice", "name": "SINV-1"}], submit=True)
+
+    assert result == [{"name": "SINV-1", "doctype": "Sales Invoice", "docstatus": 1}]
+    assert client.calls[0] == (
+        "method",
+        "frappe.client.insert",
+        {"doc": {"doctype": "Sales Invoice", "name": "SINV-1"}},
+        "POST",
+    )
 
 
 def test_schema_extracts_first_doc():

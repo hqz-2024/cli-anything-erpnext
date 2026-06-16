@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import click
@@ -8,7 +9,13 @@ import click
 from cli_anything.erpnext import __version__
 from cli_anything.erpnext.core import document as document_core
 from cli_anything.erpnext.core import doctype as doctype_core
+from cli_anything.erpnext.core import files as files_core
+from cli_anything.erpnext.core import fixtures as fixtures_core
+from cli_anything.erpnext.core import methods as methods_core
+from cli_anything.erpnext.core import printing as printing_core
+from cli_anything.erpnext.core import reports as reports_core
 from cli_anything.erpnext.core import site as site_core
+from cli_anything.erpnext.core import workflow as workflow_core
 from cli_anything.erpnext.core.api import ApiClient
 from cli_anything.erpnext.core.config import ConfigStore, Profile
 from cli_anything.erpnext.core.errors import FrappeError
@@ -142,6 +149,50 @@ def _json_object(value: str | None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object.")
     return data
+
+
+def _optional_json_object(value: str | None) -> dict[str, Any]:
+    if value is None:
+        return {}
+    return _json_object(value)
+
+
+def _optional_json_filters(value: str | None) -> dict[str, Any] | list[Any] | None:
+    if value is None:
+        return None
+    data = load_json_arg(value)
+    if not isinstance(data, (dict, list)):
+        raise ValueError("Expected JSON filters object or list.")
+    return data
+
+
+def _json_list_from_file(path: str) -> list[Any]:
+    data = load_json_arg(path)
+    if not isinstance(data, list):
+        raise ValueError("Expected a JSON list.")
+    return data
+
+
+def _existing_file_path(path: str) -> Path:
+    candidate = Path(path)
+    if not candidate.exists():
+        raise ValueError(f"File not found: {candidate}")
+    if not candidate.is_file():
+        raise ValueError(f"Path is not a file: {candidate}")
+    return candidate
+
+
+def _write_json_output(path: str | Path, data: Any) -> str:
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(data, indent=2, sort_keys=True, default=str), encoding="utf-8")
+    return str(output)
+
+
+def _content_for_output(content: Any) -> str | bytes:
+    if isinstance(content, (str, bytes)):
+        return content
+    return json.dumps(content, indent=2, sort_keys=True, default=str)
 
 
 def _parse_doc_set_value(value: str) -> Any:
@@ -445,9 +496,119 @@ def method() -> None:
     """Call whitelisted Frappe methods."""
 
 
+@method.command(name="call")
+@click.argument("dotted_path")
+@click.option("--args", "args_json", default="{}", show_default=True, help="JSON method arguments.")
+@click.option(
+    "--method",
+    "http_method",
+    type=click.Choice(["GET", "POST"], case_sensitive=False),
+    default="GET",
+    show_default=True,
+    help="HTTP method to use for the Frappe method call.",
+)
+@click.pass_context
+def call_method(ctx: click.Context, dotted_path: str, args_json: str, http_method: str) -> None:
+    """Call a Frappe dotted-path method."""
+    normalized_method = http_method.upper()
+    _run(
+        ctx,
+        "method.call",
+        lambda client, args: methods_core.call_method(client, dotted_path, args, normalized_method),
+        meta={"method": dotted_path, "http_method": normalized_method},
+        mutation=normalized_method == "POST",
+        preflight=lambda: _json_object(args_json),
+    )
+
+
+@method.command(name="describe")
+@click.argument("dotted_path")
+@click.pass_context
+def describe_method(ctx: click.Context, dotted_path: str) -> None:
+    """Describe how to call a Frappe dotted-path method."""
+    _echo(
+        ctx,
+        success_envelope(
+            "method.describe",
+            methods_core.describe_method(dotted_path),
+            meta={"method": dotted_path},
+        ),
+    )
+
+
 @cli.group()
 def report() -> None:
     """Run and export ERPNext reports."""
+
+
+@report.command(name="list")
+@click.option("--doctype", "ref_doctype", help="Filter by reference DocType.")
+@click.pass_context
+def list_reports(ctx: click.Context, ref_doctype: str | None) -> None:
+    """List ERPNext reports."""
+    _run(
+        ctx,
+        "report.list",
+        lambda client: reports_core.list_reports(client, ref_doctype=ref_doctype),
+        meta={"ref_doctype": ref_doctype} if ref_doctype else None,
+    )
+
+
+@report.command(name="run")
+@click.argument("report_name")
+@click.option("--filters", help="JSON report filters.")
+@click.pass_context
+def run_report(ctx: click.Context, report_name: str, filters: str | None) -> None:
+    """Run a query report."""
+    _run(
+        ctx,
+        "report.run",
+        lambda client, parsed_filters: reports_core.run_report(client, report_name, parsed_filters),
+        meta={"report": report_name},
+        preflight=lambda: _optional_json_object(filters),
+    )
+
+
+@report.command(name="export")
+@click.argument("report_name")
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["json", "csv"], case_sensitive=False),
+    default="json",
+    show_default=True,
+    help="Output file format.",
+)
+@click.option("--filters", help="JSON report filters.")
+@click.option("--out", "out_path", required=True, help="Output path.")
+@click.pass_context
+def export_report(
+    ctx: click.Context,
+    report_name: str,
+    output_format: str,
+    filters: str | None,
+    out_path: str,
+) -> None:
+    """Run a report and write it to a local file."""
+    normalized_format = output_format.lower()
+
+    def _export(client: ApiClient, parsed: tuple[dict[str, Any], Path]) -> dict[str, Any]:
+        parsed_filters, output = parsed
+        data = reports_core.run_report(client, report_name, parsed_filters)
+        if normalized_format == "csv":
+            written = reports_core.export_report_csv(data, output)
+        else:
+            written = _write_json_output(output, data)
+        return {"output": written, "format": normalized_format}
+
+    _run(
+        ctx,
+        "report.export",
+        _export,
+        meta={"report": report_name, "format": normalized_format, "out": out_path},
+        mutation=True,
+        preflight=lambda: (_optional_json_object(filters), Path(out_path)),
+    )
 
 
 @cli.group(name="file")
@@ -455,9 +616,115 @@ def file_group() -> None:
     """Upload, attach, list, download, and delete files."""
 
 
+@file_group.command(name="upload")
+@click.argument("path")
+@click.option("--doctype", help="Attach to this DocType.")
+@click.option("--docname", help="Attach to this document name.")
+@click.option("--private", "is_private", is_flag=True, help="Upload as a private file.")
+@click.pass_context
+def upload_file(
+    ctx: click.Context,
+    path: str,
+    doctype: str | None,
+    docname: str | None,
+    is_private: bool,
+) -> None:
+    """Upload a local file to ERPNext."""
+    _run(
+        ctx,
+        "file.upload",
+        lambda client, upload_path: files_core.upload_file(
+            client,
+            upload_path,
+            doctype=doctype,
+            docname=docname,
+            is_private=is_private,
+        ),
+        meta={"path": path, "doctype": doctype, "docname": docname, "is_private": is_private},
+        mutation=True,
+        preflight=lambda: _existing_file_path(path),
+    )
+
+
+@file_group.command(name="list")
+@click.argument("doctype_name")
+@click.argument("docname")
+@click.pass_context
+def list_files(ctx: click.Context, doctype_name: str, docname: str) -> None:
+    """List files attached to a document."""
+    _run(
+        ctx,
+        "file.list",
+        lambda client: files_core.list_attachments(client, doctype_name, docname),
+        meta={"doctype": doctype_name, "name": docname},
+    )
+
+
+@file_group.command(name="delete")
+@click.argument("file_name")
+@click.option("--yes", is_flag=True, help="Confirm deletion.")
+@click.pass_context
+def delete_file(ctx: click.Context, file_name: str, yes: bool) -> None:
+    """Delete a File document."""
+    if not yes:
+        _local_error(ctx, "file.delete", _input_error("Refusing to delete without --yes."))
+        return
+    _run(
+        ctx,
+        "file.delete",
+        lambda client: files_core.delete_file(client, file_name),
+        meta={"file": file_name},
+        mutation=True,
+    )
+
+
 @cli.group(name="print")
 def print_group() -> None:
     """Render ERPNext print formats."""
+
+
+@print_group.command(name="formats")
+@click.argument("doctype_name")
+@click.pass_context
+def print_formats(ctx: click.Context, doctype_name: str) -> None:
+    """List print formats for a DocType."""
+    _run(
+        ctx,
+        "print.formats",
+        lambda client: printing_core.print_formats(client, doctype_name),
+        meta={"doctype": doctype_name},
+    )
+
+
+@print_group.command(name="html")
+@click.argument("doctype_name")
+@click.argument("name")
+@click.option("--format", "print_format", help="Print Format name.")
+@click.option("--out", "out_path", help="Write HTML to this local path.")
+@click.pass_context
+def print_html(
+    ctx: click.Context,
+    doctype_name: str,
+    name: str,
+    print_format: str | None,
+    out_path: str | None,
+) -> None:
+    """Render print HTML for a document."""
+
+    def _render(client: ApiClient, output: Path | None) -> Any:
+        content = printing_core.print_html(client, doctype_name, name, print_format)
+        if output:
+            return {"output": printing_core.write_output(output, _content_for_output(content))}
+        return content
+
+    _run(
+        ctx,
+        "print.html",
+        _render,
+        meta={"doctype": doctype_name, "name": name, "format": print_format, "out": out_path},
+        mutation=out_path is not None,
+        preflight=lambda: Path(out_path) if out_path else None,
+    )
 
 
 @cli.group()
@@ -465,9 +732,78 @@ def workflow() -> None:
     """Inspect and apply workflow actions."""
 
 
+@workflow.command(name="actions")
+@click.argument("doctype_name")
+@click.argument("name")
+@click.pass_context
+def workflow_actions(ctx: click.Context, doctype_name: str, name: str) -> None:
+    """List available workflow transitions."""
+    _run(
+        ctx,
+        "workflow.actions",
+        lambda client: workflow_core.workflow_actions(client, doctype_name, name),
+        meta={"doctype": doctype_name, "name": name},
+    )
+
+
+@workflow.command(name="apply")
+@click.argument("doctype_name")
+@click.argument("name")
+@click.argument("action")
+@click.pass_context
+def apply_workflow(ctx: click.Context, doctype_name: str, name: str, action: str) -> None:
+    """Apply a workflow action to a document."""
+    _run(
+        ctx,
+        "workflow.apply",
+        lambda client: workflow_core.apply_workflow(client, doctype_name, name, action),
+        meta={"doctype": doctype_name, "name": name, "action": action},
+        mutation=True,
+    )
+
+
 @cli.group()
 def fixture() -> None:
     """Import and export JSON fixtures."""
+
+
+@fixture.command(name="export")
+@click.argument("doctype_name")
+@click.option("--filters", help="JSON filters.")
+@click.option("--out", "out_path", required=True, help="Output JSON path.")
+@click.pass_context
+def export_fixture(ctx: click.Context, doctype_name: str, filters: str | None, out_path: str) -> None:
+    """Export documents as a JSON fixture."""
+
+    def _export(client: ApiClient, parsed_filters: dict[str, Any] | list[Any] | None) -> dict[str, Any]:
+        docs = fixtures_core.export_fixture(client, doctype_name, parsed_filters)
+        written = _write_json_output(out_path, docs)
+        return {"output": written, "count": len(docs)}
+
+    _run(
+        ctx,
+        "fixture.export",
+        _export,
+        meta={"doctype": doctype_name, "out": out_path},
+        mutation=True,
+        preflight=lambda: _optional_json_filters(filters),
+    )
+
+
+@fixture.command(name="import")
+@click.argument("path")
+@click.option("--submit", is_flag=True, help="Submit imported documents after creation.")
+@click.pass_context
+def import_fixture(ctx: click.Context, path: str, submit: bool) -> None:
+    """Import documents from a JSON fixture."""
+    _run(
+        ctx,
+        "fixture.import",
+        lambda client, docs: fixtures_core.import_fixture(client, docs, submit=submit),
+        meta={"path": path, "submit": submit},
+        mutation=True,
+        preflight=lambda: _json_list_from_file(path),
+    )
 
 
 @cli.command()
