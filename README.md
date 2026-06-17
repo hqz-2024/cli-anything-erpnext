@@ -1,5 +1,7 @@
 # ERPNext CLI Deployment README
 
+Chinese deployment guide: [README.zh-CN.md](README.zh-CN.md)
+
 This repository contains a local ERPNext Docker stack plus the
 `cli-anything-erpnext` Python CLI harness. The CLI lets AI agents control
 ERPNext through real Frappe HTTP APIs with JSON output, dry-run support, generic
