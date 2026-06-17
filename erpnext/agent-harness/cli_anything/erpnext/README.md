@@ -81,6 +81,43 @@ cli-anything-erpnext --json fixture export Customer --filters "{}" --out .\custo
 cli-anything-erpnext --json fixture import .\customers.json
 ```
 
+## Role-Scoped ERPNext Flows
+
+The `flow` group is for one business step at a time. It is not a one-click
+produce-and-sell automation. Each command expects the current operator or user to
+provide real business data such as rates, quantities, warehouses, customer, and
+dates. Use `--dry-run` first when shaping payloads.
+
+```powershell
+cli-anything-erpnext --json flow bom refresh-cost BOM-0001
+cli-anything-erpnext --json flow purchase-order create-from-bom BOM-0001 --supplier "Battery Supplier" --company "Demo Company" --schedule-date 2026-06-30 --qty 10 --warehouse "Stores - DC" --item-rates .\rates.json --submit
+cli-anything-erpnext --json flow purchase-receipt receive-from-po PUR-ORD-0001 --received-items .\received-items.json --posting-date 2026-06-30 --submit
+cli-anything-erpnext --json flow work-order create-from-bom BOM-0001 --company "Demo Company" --qty 10 --wip-warehouse "WIP - DC" --fg-warehouse "Finished Goods - DC" --submit
+cli-anything-erpnext --json flow stock-entry transfer-for-manufacture MFG-WO-0001 --qty 10 --source-warehouse "Stores - DC" --target-warehouse "WIP - DC" --submit
+cli-anything-erpnext --json flow stock-entry manufacture-complete MFG-WO-0001 --qty 10 --source-warehouse "WIP - DC" --target-warehouse "Finished Goods - DC" --submit
+cli-anything-erpnext --json flow sales-order create --customer "Battery Customer" --company "Demo Company" --delivery-date 2026-07-05 --items .\sales-items.json --submit
+cli-anything-erpnext --json flow delivery-note deliver-from-so SAL-ORD-0001 --delivery-items .\delivery-items.json --posting-date 2026-07-06 --submit
+cli-anything-erpnext --json flow verify document-chain --documents .\chain.json
+cli-anything-erpnext --json flow graph document-chain --documents .\chain.json
+```
+
+Example `rates.json`:
+
+```json
+{
+  "CELL-001": 12.5,
+  "BMS-001": { "rate": 80 }
+}
+```
+
+Example item rows:
+
+```json
+[
+  { "item_code": "CELL-001", "qty": 120, "rate": 12.5, "warehouse": "Stores - DC" }
+]
+```
+
 ## Auth Commands
 
 Use password login for local/session profiles:

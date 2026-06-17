@@ -11,6 +11,7 @@ from cli_anything.erpnext.core import auth as auth_core
 from cli_anything.erpnext.core import document as document_core
 from cli_anything.erpnext.core import doctype as doctype_core
 from cli_anything.erpnext.core import files as files_core
+from cli_anything.erpnext.core import flows as flows_core
 from cli_anything.erpnext.core import fixtures as fixtures_core
 from cli_anything.erpnext.core import methods as methods_core
 from cli_anything.erpnext.core import printing as printing_core
@@ -119,6 +120,7 @@ def _run(
     meta: dict[str, Any] | None = None,
     mutation: bool = False,
     preflight: Any | None = None,
+    dry_run_factory: Any | None = None,
 ) -> Any:
     profile: Profile | None = None
     try:
@@ -126,7 +128,10 @@ def _run(
         profile = _profile(ctx)
         if mutation and _root_obj(ctx).get("dry_run"):
             dry_run_meta = {**(meta or {}), "dry_run": True, "would_run": command}
-            result = {"dry_run": True, "would_run": command}
+            if dry_run_factory:
+                result = dry_run_factory(preflight_result)
+            else:
+                result = {"dry_run": True, "would_run": command}
             payload = success_envelope(
                 command,
                 result,
@@ -163,6 +168,21 @@ def _json_object(value: str | None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object.")
     return data
+
+
+def _json_object_list(value: str | None) -> list[dict[str, Any]]:
+    data = load_json_arg(value)
+    if not isinstance(data, list):
+        raise ValueError("Expected a JSON list.")
+    if not all(isinstance(item, dict) for item in data):
+        raise ValueError("Expected every JSON list item to be an object.")
+    return data
+
+
+def _optional_json_object_list(value: str | None) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    return _json_object_list(value)
 
 
 def _optional_json_object(value: str | None) -> dict[str, Any]:
@@ -211,6 +231,14 @@ def _parse_doc_set_value(value: str) -> Any:
     if value.lstrip().startswith(("[", "{", '"')):
         return load_json_arg(value)
     return value
+
+
+def _flow_dry_run(
+    command: str,
+    next_step: dict[str, str],
+    would_call: str | None = None,
+) -> Any:
+    return lambda payload: flows_core.plan_flow_step(command, payload or {}, next_step, would_call=would_call)
 
 
 @click.group(invoke_without_command=True, help="cli-anything-erpnext: agent CLI for ERPNext")
@@ -958,6 +986,425 @@ def import_fixture(ctx: click.Context, path: str, submit: bool) -> None:
     )
 
 
+@cli.group()
+def flow() -> None:
+    """Run role-scoped ERPNext workflow helpers."""
+
+
+@flow.group()
+def bom() -> None:
+    """BOM workflow steps."""
+
+
+@bom.command(name="refresh-cost")
+@click.argument("bom_name")
+@click.pass_context
+def flow_bom_refresh_cost(ctx: click.Context, bom_name: str) -> None:
+    """Refresh costing for one BOM."""
+    command = "flow.bom.refresh_cost"
+    next_step = {
+        "label": "Create a Purchase Order from the refreshed BOM",
+        "command_template": "cli-anything-erpnext --json flow purchase-order create-from-bom <BOM> --supplier <Supplier> --company <Company> --schedule-date <YYYY-MM-DD> --qty <Qty> --item-rates <rates.json>",
+    }
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.refresh_bom_cost(client, payload["bom"]),
+        meta={"bom": bom_name},
+        mutation=True,
+        preflight=lambda: {"bom": bom_name},
+        dry_run_factory=_flow_dry_run(command, next_step, would_call="run_doc_method:update_cost"),
+    )
+
+
+@flow.group(name="purchase-order")
+def flow_purchase_order() -> None:
+    """Purchase Order workflow steps."""
+
+
+@flow_purchase_order.command(name="create-from-bom")
+@click.argument("bom_name")
+@click.option("--supplier", required=True, help="Supplier selected by the purchasing user.")
+@click.option("--company", required=True, help="Company for the Purchase Order.")
+@click.option("--schedule-date", required=True, help="Required-by date for PO items.")
+@click.option("--qty", type=float, required=True, help="Production quantity to procure for.")
+@click.option("--warehouse", help="Target warehouse for purchased items.")
+@click.option("--item-rates", required=True, help="JSON object mapping item_code to user-provided rates.")
+@click.option("--submit", is_flag=True, help="Submit the Purchase Order after creation.")
+@click.pass_context
+def flow_purchase_order_create_from_bom(
+    ctx: click.Context,
+    bom_name: str,
+    supplier: str,
+    company: str,
+    schedule_date: str,
+    qty: float,
+    warehouse: str | None,
+    item_rates: str,
+    submit: bool,
+) -> None:
+    """Create one Purchase Order from BOM child items and explicit rates."""
+    command = "flow.purchase_order.create_from_bom"
+    next_step = {
+        "label": "Receive purchased items against this Purchase Order",
+        "command_template": "cli-anything-erpnext --json flow purchase-receipt receive-from-po <Purchase Order> --received-items <received-items.json> --submit",
+    }
+
+    def preflight() -> dict[str, Any]:
+        return {
+            "bom": bom_name,
+            "supplier": supplier,
+            "company": company,
+            "schedule_date": schedule_date,
+            "qty": qty,
+            "warehouse": warehouse,
+            "item_rates": _json_object(item_rates),
+            "submit": submit,
+        }
+
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.create_purchase_order_from_bom(client, **payload),
+        meta={"bom": bom_name, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call="frappe.client.insert:Purchase Order"),
+    )
+
+
+@flow.group(name="purchase-receipt")
+def flow_purchase_receipt() -> None:
+    """Purchase Receipt workflow steps."""
+
+
+@flow_purchase_receipt.command(name="receive-from-po")
+@click.argument("purchase_order")
+@click.option("--received-items", required=True, help="JSON list of user-confirmed received item rows.")
+@click.option("--posting-date", help="Posting date for the Purchase Receipt.")
+@click.option("--set-warehouse", help="Warehouse to apply to received rows lacking a warehouse.")
+@click.option("--submit", is_flag=True, help="Submit the Purchase Receipt after creation.")
+@click.pass_context
+def flow_purchase_receipt_receive_from_po(
+    ctx: click.Context,
+    purchase_order: str,
+    received_items: str,
+    posting_date: str | None,
+    set_warehouse: str | None,
+    submit: bool,
+) -> None:
+    """Create one Purchase Receipt from one Purchase Order."""
+    command = "flow.purchase_receipt.receive_from_po"
+    next_step = {
+        "label": "Create or submit a Work Order for production",
+        "command_template": "cli-anything-erpnext --json flow work-order create-from-bom <BOM> --company <Company> --qty <Qty> --wip-warehouse <WIP Warehouse> --fg-warehouse <Finished Goods Warehouse> --submit",
+    }
+
+    def preflight() -> dict[str, Any]:
+        return {
+            "purchase_order": purchase_order,
+            "received_items": _json_object_list(received_items),
+            "posting_date": posting_date,
+            "set_warehouse": set_warehouse,
+            "submit": submit,
+        }
+
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.receive_purchase_order(client, **payload),
+        meta={"purchase_order": purchase_order, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call=flows_core.PURCHASE_RECEIPT_METHOD),
+    )
+
+
+@flow.group(name="work-order")
+def flow_work_order() -> None:
+    """Work Order workflow steps."""
+
+
+@flow_work_order.command(name="create-from-bom")
+@click.argument("bom_name")
+@click.option("--company", required=True, help="Company for the Work Order.")
+@click.option("--qty", type=float, required=True, help="Quantity to manufacture.")
+@click.option("--wip-warehouse", required=True, help="Work-in-progress warehouse.")
+@click.option("--fg-warehouse", required=True, help="Finished goods warehouse.")
+@click.option("--planned-start-date", help="Planned start date.")
+@click.option("--submit", is_flag=True, help="Submit the Work Order after creation.")
+@click.pass_context
+def flow_work_order_create_from_bom(
+    ctx: click.Context,
+    bom_name: str,
+    company: str,
+    qty: float,
+    wip_warehouse: str,
+    fg_warehouse: str,
+    planned_start_date: str | None,
+    submit: bool,
+) -> None:
+    """Create one Work Order from one BOM."""
+    command = "flow.work_order.create_from_bom"
+    next_step = {
+        "label": "Transfer raw materials to WIP for this Work Order",
+        "command_template": "cli-anything-erpnext --json flow stock-entry transfer-for-manufacture <Work Order> --qty <Qty> --source-warehouse <Stores> --target-warehouse <WIP> --submit",
+    }
+
+    def preflight() -> dict[str, Any]:
+        return {
+            "bom": bom_name,
+            "company": company,
+            "qty": qty,
+            "wip_warehouse": wip_warehouse,
+            "fg_warehouse": fg_warehouse,
+            "planned_start_date": planned_start_date,
+            "submit": submit,
+        }
+
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.create_work_order_from_bom(client, **payload),
+        meta={"bom": bom_name, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call="frappe.client.insert:Work Order"),
+    )
+
+
+@flow.group(name="stock-entry")
+def flow_stock_entry() -> None:
+    """Stock Entry workflow steps."""
+
+
+@flow_stock_entry.command(name="transfer-for-manufacture")
+@click.argument("work_order")
+@click.option("--qty", type=float, required=True, help="Quantity to transfer.")
+@click.option("--source-warehouse", help="Source warehouse for raw materials.")
+@click.option("--target-warehouse", help="Target WIP warehouse.")
+@click.option("--submit", is_flag=True, help="Submit the Stock Entry after creation.")
+@click.pass_context
+def flow_stock_entry_transfer_for_manufacture(
+    ctx: click.Context,
+    work_order: str,
+    qty: float,
+    source_warehouse: str | None,
+    target_warehouse: str | None,
+    submit: bool,
+) -> None:
+    """Create one material transfer Stock Entry for a Work Order."""
+    command = "flow.stock_entry.transfer_for_manufacture"
+    next_step = {
+        "label": "Complete manufacturing for this Work Order",
+        "command_template": "cli-anything-erpnext --json flow stock-entry manufacture-complete <Work Order> --qty <Qty> --source-warehouse <WIP> --target-warehouse <Finished Goods> --submit",
+    }
+    preflight = lambda: {
+        "work_order": work_order,
+        "qty": qty,
+        "source_warehouse": source_warehouse,
+        "target_warehouse": target_warehouse,
+        "submit": submit,
+    }
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.transfer_for_manufacture(client, **payload),
+        meta={"work_order": work_order, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call=flows_core.WORK_ORDER_STOCK_ENTRY_METHOD),
+    )
+
+
+@flow_stock_entry.command(name="manufacture-complete")
+@click.argument("work_order")
+@click.option("--qty", type=float, required=True, help="Quantity completed.")
+@click.option("--source-warehouse", help="Source WIP warehouse.")
+@click.option("--target-warehouse", help="Finished goods warehouse.")
+@click.option("--submit", is_flag=True, help="Submit the Stock Entry after creation.")
+@click.pass_context
+def flow_stock_entry_manufacture_complete(
+    ctx: click.Context,
+    work_order: str,
+    qty: float,
+    source_warehouse: str | None,
+    target_warehouse: str | None,
+    submit: bool,
+) -> None:
+    """Create one manufacture-completion Stock Entry for a Work Order."""
+    command = "flow.stock_entry.manufacture_complete"
+    next_step = {
+        "label": "Create a Sales Order for the finished goods",
+        "command_template": "cli-anything-erpnext --json flow sales-order create --customer <Customer> --company <Company> --delivery-date <YYYY-MM-DD> --items <items.json> --submit",
+    }
+    preflight = lambda: {
+        "work_order": work_order,
+        "qty": qty,
+        "source_warehouse": source_warehouse,
+        "target_warehouse": target_warehouse,
+        "submit": submit,
+    }
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.complete_manufacture(client, **payload),
+        meta={"work_order": work_order, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call=flows_core.WORK_ORDER_STOCK_ENTRY_METHOD),
+    )
+
+
+@flow.group(name="sales-order")
+def flow_sales_order() -> None:
+    """Sales Order workflow steps."""
+
+
+@flow_sales_order.command(name="create")
+@click.option("--customer", required=True, help="Customer selected by the sales user.")
+@click.option("--company", required=True, help="Company for the Sales Order.")
+@click.option("--delivery-date", required=True, help="Requested delivery date.")
+@click.option("--items", required=True, help="JSON list of user-provided sales item rows.")
+@click.option("--transaction-date", help="Transaction date.")
+@click.option("--currency", help="Currency code.")
+@click.option("--submit", is_flag=True, help="Submit the Sales Order after creation.")
+@click.pass_context
+def flow_sales_order_create(
+    ctx: click.Context,
+    customer: str,
+    company: str,
+    delivery_date: str,
+    items: str,
+    transaction_date: str | None,
+    currency: str | None,
+    submit: bool,
+) -> None:
+    """Create one Sales Order from explicit user-provided items and rates."""
+    command = "flow.sales_order.create"
+    next_step = {
+        "label": "Deliver against this Sales Order",
+        "command_template": "cli-anything-erpnext --json flow delivery-note deliver-from-so <Sales Order> --delivery-items <delivery-items.json> --submit",
+    }
+
+    def preflight() -> dict[str, Any]:
+        return {
+            "customer": customer,
+            "company": company,
+            "delivery_date": delivery_date,
+            "items": _json_object_list(items),
+            "transaction_date": transaction_date,
+            "currency": currency,
+            "submit": submit,
+        }
+
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.create_sales_order(client, **payload),
+        meta={"customer": customer, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call="frappe.client.insert:Sales Order"),
+    )
+
+
+@flow.group(name="delivery-note")
+def flow_delivery_note() -> None:
+    """Delivery Note workflow steps."""
+
+
+@flow_delivery_note.command(name="deliver-from-so")
+@click.argument("sales_order")
+@click.option("--delivery-items", help="JSON list of user-confirmed delivery item rows.")
+@click.option("--deliver-all", is_flag=True, help="Explicitly deliver all mapped Sales Order rows.")
+@click.option("--posting-date", help="Posting date for the Delivery Note.")
+@click.option("--set-warehouse", help="Warehouse to apply to delivered rows lacking a warehouse.")
+@click.option("--submit", is_flag=True, help="Submit the Delivery Note after creation.")
+@click.pass_context
+def flow_delivery_note_deliver_from_so(
+    ctx: click.Context,
+    sales_order: str,
+    delivery_items: str | None,
+    deliver_all: bool,
+    posting_date: str | None,
+    set_warehouse: str | None,
+    submit: bool,
+) -> None:
+    """Create one Delivery Note from one Sales Order."""
+    command = "flow.delivery_note.deliver_from_so"
+    next_step = {
+        "label": "Process complete or invoice from Delivery Note",
+        "command_template": "cli-anything-erpnext --json doc get Delivery Note <Delivery Note>",
+    }
+
+    def preflight() -> dict[str, Any]:
+        parsed_items = _optional_json_object_list(delivery_items)
+        if not deliver_all and not parsed_items:
+            raise ValueError("Provide --delivery-items or --deliver-all.")
+        return {
+            "sales_order": sales_order,
+            "delivery_items": parsed_items,
+            "deliver_all": deliver_all,
+            "posting_date": posting_date,
+            "set_warehouse": set_warehouse,
+            "submit": submit,
+        }
+
+    _run(
+        ctx,
+        command,
+        lambda client, payload: flows_core.deliver_sales_order(client, **payload),
+        meta={"sales_order": sales_order, "submit": submit},
+        mutation=True,
+        preflight=preflight,
+        dry_run_factory=_flow_dry_run(command, next_step, would_call=flows_core.DELIVERY_NOTE_METHOD),
+    )
+
+
+@flow.group()
+def verify() -> None:
+    """Verify workflow document chains."""
+
+
+@verify.command(name="document-chain")
+@click.option("--documents", required=True, help="JSON list of {doctype,name} references in chain order.")
+@click.pass_context
+def flow_verify_document_chain(ctx: click.Context, documents: str) -> None:
+    """Fetch and summarize documents in chain order."""
+    _run(
+        ctx,
+        "flow.verify.document_chain",
+        lambda client, refs: flows_core.verify_document_chain(client, refs),
+        meta={"documents": documents},
+        preflight=lambda: _json_object_list(documents),
+    )
+
+
+@flow.group()
+def graph() -> None:
+    """Render workflow document chains."""
+
+
+@graph.command(name="document-chain")
+@click.option("--documents", required=True, help="JSON list of {doctype,name} references in chain order.")
+@click.pass_context
+def flow_graph_document_chain(ctx: click.Context, documents: str) -> None:
+    """Fetch a document chain and return Mermaid graph text."""
+
+    def build_graph(client: ApiClient, refs: list[dict[str, Any]]) -> dict[str, Any]:
+        verified = flows_core.verify_document_chain(client, refs)
+        return {**verified, "graph": flows_core.graph_document_chain(verified["documents"])}
+
+    _run(
+        ctx,
+        "flow.graph.document_chain",
+        build_graph,
+        meta={"documents": documents},
+        preflight=lambda: _json_object_list(documents),
+    )
+
+
 @cli.command()
 def repl() -> None:
     """Start the ERPNext REPL."""
@@ -976,6 +1423,7 @@ def repl() -> None:
         "print formats|html": "Inspect print formats and render HTML.",
         "workflow actions|apply": "Inspect and apply workflow transitions.",
         "fixture export|import": "Move JSON fixtures in and out of ERPNext.",
+        "flow ...": "Run one role-scoped ERPNext workflow step at a time.",
         "exit | quit | :q": "Leave the REPL.",
     }
 

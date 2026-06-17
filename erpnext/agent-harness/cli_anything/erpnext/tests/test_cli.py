@@ -479,6 +479,80 @@ def test_dry_run_method_call_get_does_not_call_service_or_create_client(monkeypa
     assert data["meta"]["dry_run"] is True
 
 
+def test_flow_purchase_order_dry_run_validates_business_input_without_client(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        erpnext_cli,
+        "ApiClient",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("client should not be created")),
+    )
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "--dry-run",
+            "flow",
+            "purchase-order",
+            "create-from-bom",
+            "BOM-1",
+            "--supplier",
+            "Battery Supplier",
+            "--company",
+            "Demo Company",
+            "--schedule-date",
+            "2026-06-30",
+            "--qty",
+            "1",
+            "--warehouse",
+            "Stores - DC",
+            "--item-rates",
+            '{"CELL-001":12.5}',
+        ],
+    )
+
+    assert result.exit_code == 0
+    data = parse_json(result)
+    assert data["ok"] is True
+    assert data["command"] == "flow.purchase_order.create_from_bom"
+    assert data["data"]["dry_run"] is True
+    assert data["data"]["validated_input"]["bom"] == "BOM-1"
+    assert "purchase-receipt receive-from-po" in data["data"]["next"]["command_template"]
+
+
+def test_flow_stock_entry_transfer_wires_submit_and_warehouses(monkeypatch, tmp_path):
+    save_local_profile(tmp_path, monkeypatch)
+    calls = []
+
+    def transfer(client, work_order, qty, source_warehouse, target_warehouse, submit):
+        calls.append((work_order, qty, source_warehouse, target_warehouse, submit))
+        return {"document": {"doctype": "Stock Entry", "name": "STE-1", "docstatus": 1}}
+
+    monkeypatch.setattr(erpnext_cli.flows_core, "transfer_for_manufacture", transfer)
+
+    result = CliRunner().invoke(
+        erpnext_cli.cli,
+        [
+            "--json",
+            "flow",
+            "stock-entry",
+            "transfer-for-manufacture",
+            "WO-1",
+            "--qty",
+            "2",
+            "--source-warehouse",
+            "Stores - DC",
+            "--target-warehouse",
+            "WIP - DC",
+            "--submit",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [("WO-1", 2.0, "Stores - DC", "WIP - DC", True)]
+    assert parse_json(result)["data"]["document"]["name"] == "STE-1"
+
+
 def test_dry_run_report_export_does_not_write_or_create_client(monkeypatch, tmp_path):
     save_local_profile(tmp_path, monkeypatch)
     out = tmp_path / "ledger.json"
@@ -648,6 +722,8 @@ def test_packaged_skill_exists():
     assert canonical_text == packaged_text
     assert "name: cli-anything-erpnext" in canonical_text
     assert "cli-anything-erpnext --json auth login" in canonical_text
+    assert "flow purchase-order create-from-bom" in canonical_text
+    assert "Never invent them" in canonical_text
     assert "planned for the next implementation" not in canonical_text
 
 

@@ -15,6 +15,9 @@
 - `core.session`: REPL state persistence.
 - `core.api`: login, token auth, GET/POST routing, retry on transient lock errors.
 - Domain modules: verify they call the expected Frappe methods and return normalized data.
+- `core.flows`: role-scoped ERPNext workflow helpers for BOM cost refresh, purchase, receipt,
+  manufacturing, sales, delivery, verification, and graph output. Each helper covers exactly one
+  business step and never fills business data randomly.
 
 ## E2E Test Plan
 
@@ -23,6 +26,7 @@
 - Verify login, whoami, DocType schema, Customer create/read/update/delete against the local Docker ERPNext.
 - Verify safe attachment flow with a small text file.
 - Verify auth login writes an isolated profile, token auth saves redacted secrets, profile switching works, and auth dry-run does not create a client or write config.
+- Verify the new `flow` command group is discoverable by help and dry-run JSON without contacting ERPNext.
 
 ## Realistic Workflow Scenarios
 
@@ -184,3 +188,33 @@ cli_anything/erpnext/tests/test_full_e2e.py::TestLocalERPNextE2E::test_local_sit
 - Final installed-command verification passed with CLI_ANYTHING_FORCE_INSTALLED=1 and used cli-anything-erpnext.EXE.
 - Manual smoke covered `--help`, `auth login`, `site status`, `doctype required Customer`, and `doc list Customer` with an isolated `ERPNEXT_CLI_HOME`.
 - Destructive accounting, stock, and submitted transaction flows are intentionally not exercised.
+
+## Latest Test Results - Flow Optimization
+
+```text
+python -B -m pytest cli_anything\erpnext\tests -v
+120 passed in 5.41s
+
+$env:CLI_ANYTHING_FORCE_INSTALLED='1'; python -B -m pytest cli_anything\erpnext\tests\test_full_e2e.py::TestCLISubprocess::test_help_displays_command_groups cli_anything\erpnext\tests\test_cli.py::test_flow_purchase_order_dry_run_validates_business_input_without_client -v -s
+2 passed in 0.76s
+```
+
+Manual smoke:
+
+```text
+cli-anything-erpnext --json --dry-run flow purchase-order create-from-bom BOM-SMOKE --supplier "Battery Supplier" --company "Demo Company" --schedule-date 2026-06-30 --qty 1 --warehouse "Stores - DC" --item-rates .tmp-rates.json
+ok: true
+command: flow.purchase_order.create_from_bom
+next: flow purchase-receipt receive-from-po
+
+cli-anything-erpnext --json flow bom refresh-cost BOM-CLI-LBP-PACK-20260617101102-001
+ok: true
+command: flow.bom.refresh_cost
+```
+
+Flow coverage notes:
+
+- Added unit coverage for role-scoped flow helpers and mapped ERPNext methods.
+- Added CLI dry-run coverage proving flow commands validate local JSON without creating an API client.
+- Added skill sync checks for canonical and packaged skill copies.
+- Global skill copy at `C:\Users\bestarc\.agents\skills\cli-anything-erpnext\SKILL.md` was manually synced to the same content.
